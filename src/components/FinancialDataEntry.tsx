@@ -31,6 +31,8 @@ import {
   RepaymentScheduleSnapshot,
   DebtServiceCoverageYear,
   FinancialYearEndOption,
+  LoanIntegrationReport,
+  LoanUserVerificationOverrides,
 } from '../types/financial';
 import {
   calculateFinancialRatios,
@@ -79,6 +81,10 @@ interface FinancialDataEntryProps {
   onChangeFinancialYearEnd?: (fyEnd: FinancialYearEndOption) => void;
   onApplyLoanRateToNonLockedYears?: (ratePct: number) => void;
   caseResetKey?: number;
+  loanIntegrationReport?: LoanIntegrationReport;
+  loanVerificationOverrides?: LoanUserVerificationOverrides;
+  onUpdateLoanVerificationOverrides?: (next: LoanUserVerificationOverrides) => void;
+  onApplyScheduleMetadataCorrections?: (corrections: LoanUserVerificationOverrides) => void;
 }
 
 export const FinancialDataEntry: React.FC<FinancialDataEntryProps> = ({
@@ -116,6 +122,10 @@ export const FinancialDataEntry: React.FC<FinancialDataEntryProps> = ({
   initialShowScheduleStudio = true,
   onChangeFinancialYearEnd,
   caseResetKey = 0,
+  loanIntegrationReport,
+  loanVerificationOverrides = {},
+  onUpdateLoanVerificationOverrides,
+  onApplyScheduleMetadataCorrections,
 }) => {
   const [viewMode, setViewMode] = useState<'grid' | 'single'>('grid');
   const [selectedYear, setSelectedYear] = useState<number>(yearsData[0]?.year || 2023);
@@ -551,6 +561,10 @@ export const FinancialDataEntry: React.FC<FinancialDataEntryProps> = ({
             onRevertScheduleSnapshot();
             setActiveNotification('Reverted all financial figures back to the pre-schedule snapshot.');
           }}
+          loanIntegrationReport={loanIntegrationReport}
+          loanVerificationOverrides={loanVerificationOverrides}
+          onUpdateLoanVerificationOverrides={onUpdateLoanVerificationOverrides}
+          onApplyScheduleMetadataCorrections={onApplyScheduleMetadataCorrections}
         />
       )}
 
@@ -2039,6 +2053,131 @@ export const FinancialDataEntry: React.FC<FinancialDataEntryProps> = ({
                 />
               </div>
             </div>
+
+            {onUpdateLoanVerificationOverrides && (
+              <div className="pt-3 border-t border-amber-200/80 grid grid-cols-1 md:grid-cols-3 gap-4">
+                {!currentYearData.isProjected ? (
+                  <>
+                    {yearsData.filter(y => !y.isProjected)[0]?.year === currentYearData.year && (
+                      <div className="space-y-1">
+                        <label className="text-[11px] text-slate-700 font-medium flex items-center justify-between">
+                          <span>1st Historical Year Opening Loan</span>
+                          <span className="text-[10px] font-mono text-amber-800">Opening Balance</span>
+                        </label>
+                        <input
+                          type="number"
+                          step="any"
+                          min={0}
+                          value={
+                            loanVerificationOverrides.historicalOpeningLoanYear1 ??
+                            currentYearData.loanOpeningBalance ??
+                            currentYearData.longTermBorrowings
+                          }
+                          onChange={(e) => {
+                            const nextVal = Math.max(0, Number(e.target.value) || 0);
+                            onUpdateLoanVerificationOverrides({
+                              ...loanVerificationOverrides,
+                              historicalOpeningLoanYear1: nextVal,
+                            });
+                          }}
+                          className="w-full text-xs font-bold rounded-xl px-3 py-2 font-mono tabular-nums bg-white border border-amber-300 focus:border-amber-600 text-slate-900"
+                        />
+                      </div>
+                    )}
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-slate-700 font-medium flex items-center justify-between">
+                        <span>Actual Additional Disbursements ({currentYearData.year})</span>
+                        <span className="text-[10px] font-mono text-slate-500">+ Additions</span>
+                      </label>
+                      <input
+                        type="number"
+                        step="any"
+                        min={0}
+                        value={
+                          loanVerificationOverrides.historicalMovementsByYear?.[currentYearData.year]?.actualAdditionalDisbursements ??
+                          currentYearData.actualAdditionalDisbursements ??
+                          currentYearData.financingProceedsBorrowings ??
+                          0
+                        }
+                        onChange={(e) => {
+                          const nextVal = Math.max(0, Number(e.target.value) || 0);
+                          onUpdateLoanVerificationOverrides({
+                            ...loanVerificationOverrides,
+                            historicalMovementsByYear: {
+                              ...(loanVerificationOverrides.historicalMovementsByYear || {}),
+                              [currentYearData.year]: {
+                                ...(loanVerificationOverrides.historicalMovementsByYear?.[currentYearData.year] || {}),
+                                actualAdditionalDisbursements: nextVal,
+                              },
+                            },
+                          });
+                        }}
+                        className="w-full text-xs font-bold rounded-xl px-3 py-2 font-mono tabular-nums bg-white border border-amber-300 focus:border-amber-600 text-slate-900"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-slate-700 font-medium flex items-center justify-between">
+                        <span>Actual Principal Repayments ({currentYearData.year})</span>
+                        <span className="text-[10px] font-mono text-rose-700">- Repayments</span>
+                      </label>
+                      <input
+                        type="number"
+                        step="any"
+                        min={0}
+                        value={
+                          loanVerificationOverrides.historicalMovementsByYear?.[currentYearData.year]?.actualPrincipalRepayments ??
+                          currentYearData.actualPrincipalRepayments ??
+                          currentYearData.repaymentOfBorrowings ??
+                          0
+                        }
+                        onChange={(e) => {
+                          const nextVal = Math.max(0, Number(e.target.value) || 0);
+                          onUpdateLoanVerificationOverrides({
+                            ...loanVerificationOverrides,
+                            historicalMovementsByYear: {
+                              ...(loanVerificationOverrides.historicalMovementsByYear || {}),
+                              [currentYearData.year]: {
+                                ...(loanVerificationOverrides.historicalMovementsByYear?.[currentYearData.year] || {}),
+                                actualPrincipalRepayments: nextVal,
+                              },
+                            },
+                          });
+                        }}
+                        className="w-full text-xs font-bold rounded-xl px-3 py-2 font-mono tabular-nums bg-white border border-amber-300 focus:border-amber-600 text-slate-900"
+                      />
+                    </div>
+                  </>
+                ) : (
+                  <div className="md:col-span-3 space-y-1">
+                    <label className="text-[11px] text-slate-700 font-medium flex items-center justify-between">
+                      <span>Authorized Additional Borrowings ({currentYearData.year}) — Default 0 (Rescheduling is Not New Debt)</span>
+                      <span className="text-[10px] font-mono text-sky-800">Explicit User Authorization</span>
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      min={0}
+                      value={
+                        loanVerificationOverrides.authorizedAdditionalBorrowingsByYear?.[currentYearData.year] ??
+                        currentYearData.authorizedAdditionalBorrowings ??
+                        0
+                      }
+                      onChange={(e) => {
+                        const nextVal = Math.max(0, Number(e.target.value) || 0);
+                        onUpdateLoanVerificationOverrides({
+                          ...loanVerificationOverrides,
+                          authorizedAdditionalBorrowingsByYear: {
+                            ...(loanVerificationOverrides.authorizedAdditionalBorrowingsByYear || {}),
+                            [currentYearData.year]: nextVal,
+                          },
+                        });
+                      }}
+                      className="w-full text-xs font-bold rounded-xl px-3 py-2 font-mono tabular-nums bg-white border border-sky-300 focus:border-sky-600 text-slate-900"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Single-Year Dependent Statements Preview Cards */}

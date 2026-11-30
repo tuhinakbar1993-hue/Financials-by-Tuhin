@@ -21,6 +21,7 @@ import {
   DebtServiceCoverageYear,
   ParsedRepaymentSchedule,
   CharteredAuditReport,
+  LoanIntegrationReport,
 } from '../types/financial';
 
 function fmtAuditNum(val: number): string {
@@ -41,6 +42,7 @@ interface CashFlowReconciliationAuditProps {
   debtServiceCoverage?: DebtServiceCoverageYear[];
   isScheduleImplemented?: boolean;
   parsedSchedule?: ParsedRepaymentSchedule | null;
+  loanIntegrationReport?: LoanIntegrationReport;
   onJumpToRepaymentSchedule?: () => void;
   auditReport?: CharteredAuditReport;
   lastAuditRunAt?: string | null;
@@ -62,6 +64,7 @@ export const CashFlowReconciliationAudit: React.FC<CashFlowReconciliationAuditPr
   debtServiceCoverage = [],
   isScheduleImplemented = false,
   parsedSchedule = null,
+  loanIntegrationReport,
   onJumpToRepaymentSchedule,
   auditReport,
   lastAuditRunAt,
@@ -808,6 +811,86 @@ export const CashFlowReconciliationAudit: React.FC<CashFlowReconciliationAuditPr
                 ))}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {/* Comprehensive Loan Rescheduling Reconciliation & 16-Item Pre-Output Checklist */}
+      {loanIntegrationReport && (loanIntegrationReport.hasSchedule || loanIntegrationReport.rollForwardYears.length > 0) && (
+        <div className="bg-white/92 backdrop-blur-md border border-slate-200/90 rounded-2xl overflow-hidden shadow-sm">
+          <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                Loan Recognition, Rescheduling Reconciliation &amp; 16-Item Pre-Output Validation
+              </h3>
+              <p className="text-[11px] text-slate-600 mt-0.5">
+                Verifies continuous Long-Term Loan roll-forward, non-duplication on rescheduling date, Note 7.00 parity, and final zero-balance amortization.
+              </p>
+            </div>
+            <span className={`text-xs font-mono font-bold px-2.5 py-1 rounded border ${
+              loanIntegrationReport.failCount === 0 && loanIntegrationReport.warningCount === 0
+                ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                : loanIntegrationReport.failCount > 0
+                ? 'bg-rose-50 text-rose-800 border-rose-300'
+                : 'bg-amber-50 text-amber-900 border-amber-300'
+            }`}>
+              {loanIntegrationReport.checklist.filter(c => c.passed).length}/16 Passed · Fails: {loanIntegrationReport.failCount} · Warnings: {loanIntegrationReport.warningCount}
+            </span>
+          </div>
+
+          <div className="p-4 space-y-4 text-xs">
+            {loanIntegrationReport.hasSchedule && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono">
+                <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg">
+                  <div className="font-sans text-[10px] text-slate-500">Effective FY ({loanIntegrationReport.financialYearEnd})</div>
+                  <div className="font-bold text-slate-900">
+                    FY {loanIntegrationReport.reconciliation.effectiveFinancialYear ?? '-'}
+                    <span className="ml-1 text-[10px] font-sans font-normal text-sky-700">
+                      ({loanIntegrationReport.reconciliation.timingClassification.replace(/_/g, ' ')})
+                    </span>
+                  </div>
+                </div>
+                <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg">
+                  <div className="font-sans text-[10px] text-slate-500">Calc. Pre-Resched. Balance</div>
+                  <div className="font-bold text-slate-900">
+                    {fmtAuditNum(loanIntegrationReport.reconciliation.calculatedOutstandingPrincipal)}
+                  </div>
+                </div>
+                <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg">
+                  <div className="font-sans text-[10px] text-slate-500">Schedule Rescheduled Principal</div>
+                  <div className="font-bold text-sky-800">
+                    {fmtAuditNum(loanIntegrationReport.reconciliation.scheduleRescheduledPrincipal)}
+                  </div>
+                </div>
+                <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg">
+                  <div className="font-sans text-[10px] text-slate-500">Final Closing Validation ({loanIntegrationReport.finalZeroBalance.status})</div>
+                  <div className={`font-bold ${loanIntegrationReport.finalZeroBalance.isZeroBalanced ? 'text-emerald-700' : 'text-amber-800'}`}>
+                    {fmtAuditNum(loanIntegrationReport.finalZeroBalance.actualFinalProjectedClosingLoan)}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+              {loanIntegrationReport.checklist.map(item => (
+                <div
+                  key={item.code}
+                  className={`p-2.5 rounded-lg border text-[11px] flex items-start gap-2 ${
+                    item.severity === 'pass'
+                      ? 'bg-emerald-50/55 border-emerald-200 text-emerald-950'
+                      : item.severity === 'warning'
+                      ? 'bg-amber-50/75 border-amber-200 text-amber-950'
+                      : 'bg-rose-50/85 border-rose-300 text-rose-950'
+                  }`}
+                >
+                  <span className="font-mono font-bold shrink-0">{item.code}</span>
+                  <div>
+                    <div className="font-semibold">{item.label}</div>
+                    <div className="text-[10px] opacity-85">{item.detail}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         </div>
       )}

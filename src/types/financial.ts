@@ -117,6 +117,18 @@ export interface YearDataInput {
   isScheduleLocked?: boolean;
   schedulePrincipalLocked?: number;
   scheduleFinanceCostLocked?: number;
+
+  // Date-wise Loan Recognition & Roll-Forward Tracking (Req A-K)
+  loanOpeningBalance?: number;
+  actualAdditionalDisbursements?: number;
+  actualPrincipalRepayments?: number;
+  authorizedAdditionalBorrowings?: number;
+  preEffectiveFinanceCost?: number;
+  preEffectivePrincipalRepayment?: number;
+  preEffectiveActualDisbursements?: number;
+  preEffectiveActualPrincipalRepayments?: number;
+  postEffectivePrincipalRepayment?: number;
+  postEffectiveFinanceCost?: number;
 }
 
 export interface FixedAssetCategory {
@@ -562,6 +574,11 @@ export interface ProjectedFormatYearData {
   schedWDV: number;
   schedGrossAssetBase: number; // exact fixedAssetsGross
   faSchedule?: ScheduleOfFixedAssetsYear;
+
+  // Optional Note 7.00 Long-Term Loan Roll-Forward breakdown
+  note7LoanOpening?: number;
+  note7LoanAdded?: number;
+  note7LoanRepaid?: number;
 }
 
 // ---------------- REPAYMENT SCHEDULE INTEGRATION & DEBT SERVICING TYPES ---------------- //
@@ -580,16 +597,24 @@ export interface RepaymentInstallmentRow {
   balance: number;
   totalInstallment: number;
   isDisbursement?: boolean;
+  facilityId?: string;
+  facilityName?: string;
+  isPreEffectiveDate?: boolean;
 }
 
 export interface RepaymentScheduleMetadata {
   sourceFileName: string;
   parserMethod: 'pdf-text' | 'excel' | 'csv' | 'gemini-ocr' | 'manual-paste' | 'ababil-reference' | 'generated';
+  originalLoanAmount?: number;
+  openingOutstandingPrincipal?: number;
+  rescheduledPrincipal?: number;
   investmentMade?: number;
   interval?: string;
   numberOfInstallments?: number;
   gestationPeriod?: string;
   disbursementDate?: string;
+  effectiveDate?: string;
+  effectiveDateISO?: string;
   firstInstallmentDate?: string;
   expiryDate?: string;
   lastInstallmentMinimized?: string;
@@ -597,8 +622,44 @@ export interface RepaymentScheduleMetadata {
   annualProfitRatePct?: number;
   statedTotalPrincipal?: number;
   statedTotalProfit?: number;
+  facilityId?: string;
+  facilityName?: string;
   dateFormatDetected: 'DD/MM/YYYY' | 'MM/DD/YYYY' | 'YYYY-MM-DD' | 'EXCEL_SERIAL';
   uploadedAt: string;
+}
+
+export interface RepaymentScheduleMissingField {
+  key:
+    | 'disbursementDate'
+    | 'investmentMade'
+    | 'openingOutstandingPrincipal'
+    | 'firstInstallmentDate'
+    | 'expiryDate'
+    | 'interval'
+    | 'originalLoanAmount'
+    | 'principalSchedule';
+  label: string;
+  severity: 'missing' | 'ambiguous';
+  message: string;
+  extractedValue?: string | number;
+  suggestedFix?: string;
+}
+
+export interface LoanFacilitySchedule {
+  facilityId: string;
+  facilityName: string;
+  metadata: RepaymentScheduleMetadata;
+  rows: RepaymentInstallmentRow[];
+  annualSummaries: AnnualRepaymentSummary[];
+  grandTotalPrincipal: number;
+  grandTotalProfit: number;
+  grandTotalDebtService: number;
+  openingPrincipal: number;
+  closingBalance: number;
+  effectiveDateISO?: string;
+  effectiveFinancialYear?: number;
+  preEffectiveDateRowsCount: number;
+  missingOrAmbiguousFields: RepaymentScheduleMissingField[];
 }
 
 export interface AnnualRepaymentSummary {
@@ -629,6 +690,119 @@ export interface ParsedRepaymentSchedule {
   validationErrors: string[];
   validationWarnings: string[];
   isValid: boolean;
+  facilities?: LoanFacilitySchedule[];
+  preEffectiveDateRowsCount?: number;
+  includePreEffectiveRows?: boolean;
+  missingOrAmbiguousFields?: RepaymentScheduleMissingField[];
+}
+
+// ---------------- COMPREHENSIVE DATE-WISE LOAN RECOGNITION, ROLL-FORWARD & AUDIT TYPES ---------------- //
+export type ReschedulingTimingClassification =
+  | 'historical_fy'
+  | 'first_projected_fy'
+  | 'subsequent_projected_fy'
+  | 'none';
+
+export interface ReschedulingDateReconciliation {
+  effectiveDateRaw?: string;
+  effectiveDateISO?: string;
+  effectiveFinancialYear?: number;
+  timingClassification: ReschedulingTimingClassification;
+  openingPrincipalBeforeRescheduling: number;
+  actualAdditionalDisbursementsBeforeRescheduling: number;
+  actualPrincipalRepaymentsBeforeRescheduling: number;
+  calculatedOutstandingPrincipal: number;
+  scheduleRescheduledPrincipal: number;
+  verifiedRescheduledPrincipal: number;
+  difference: number;
+  hasDiscrepancy: boolean;
+  userVerifiedOverride?: boolean;
+}
+
+export interface LoanRollForwardYear {
+  year: number;
+  isProjected: boolean;
+  fyStartDateISO: string;
+  fyEndDateISO: string;
+  isReschedulingEffectiveYear: boolean;
+  openingLongTermLoan: number;
+  additionalBorrowings: number;
+  actualAdditionalDisbursements: number;
+  authorizedAdditionalBorrowings: number;
+  principalRepayment: number;
+  actualPrincipalRepayment: number;
+  scheduledPrincipalRepayment: number;
+  closingLongTermLoan: number;
+  statementClosingLongTermLoan: number;
+  financeCost: number;
+  scheduledProfit: number;
+  preEffectiveFinanceCost: number;
+  totalAnnualInstallment: number;
+  hasNegativeClosingError: boolean;
+  continuityGapFromPriorClosing: number;
+  installmentCount: number;
+  facilityBreakdown?: {
+    facilityId: string;
+    facilityName: string;
+    opening: number;
+    principal: number;
+    profit: number;
+    closing: number;
+  }[];
+}
+
+export interface FinalZeroBalanceValidation {
+  verifiedOpeningRescheduledPrincipal: number;
+  authorizedPostEffectiveBorrowings: number;
+  cumulativeScheduledPrincipalRepaid: number;
+  expectedFinalClosingPrincipal: number;
+  actualFinalProjectedClosingLoan: number;
+  variance: number;
+  isZeroBalanced: boolean;
+  status: 'EXACT_ZERO' | 'SHORTFALL' | 'EXCESS' | 'NO_SCHEDULE';
+  firstDiscrepancyYear?: number;
+  discrepancyExplanation?: string;
+}
+
+export interface MandatoryLoanChecklistItem {
+  id: number;
+  code: string;
+  label: string;
+  passed: boolean;
+  severity: 'pass' | 'warning' | 'fail';
+  detail: string;
+}
+
+export interface LoanIntegrationReport {
+  financialYearEnd: string;
+  hasSchedule: boolean;
+  isScheduleImplemented: boolean;
+  facilityCount: number;
+  reconciliation: ReschedulingDateReconciliation;
+  rollForwardYears: LoanRollForwardYear[];
+  finalZeroBalance: FinalZeroBalanceValidation;
+  checklist: MandatoryLoanChecklistItem[];
+  allPassed: boolean;
+  failCount: number;
+  warningCount: number;
+}
+
+export interface LoanUserVerificationOverrides {
+  disbursementDateRaw?: string;
+  originalLoanAmount?: number;
+  openingOutstandingPrincipal?: number;
+  rescheduledPrincipal?: number;
+  firstInstallmentDateRaw?: string;
+  expiryDateRaw?: string;
+  interval?: string;
+  includePreEffectiveRows?: boolean;
+  verifiedRescheduledPrincipalOverride?: number;
+  authorizedAdditionalBorrowingsByYear?: Record<number, number>;
+  historicalOpeningLoanYear1?: number;
+  historicalMovementsByYear?: Record<
+    number,
+    { actualAdditionalDisbursements?: number; actualPrincipalRepayments?: number }
+  >;
 }
 
 export interface DebtServiceCoverageYear {

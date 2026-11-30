@@ -35,6 +35,7 @@ import {
   ProjectedFormatYearData,
   DebtServiceCoverageYear,
   ParsedRepaymentSchedule,
+  LoanIntegrationReport,
   StatementConfigItem,
   StatementLabelOverrides,
   StatementCellOverrides,
@@ -2483,11 +2484,263 @@ function buildAnnualScheduleSummaryWorksheet(
   return ws;
 }
 
+function buildFacilityBreakdownWorksheet(
+  company: CompanyProfile,
+  facility: NonNullable<ParsedRepaymentSchedule['facilities']>[number],
+  index: number
+): XLSX.WorkSheet {
+  const headers = ['Event Type.', 'EMI Date', 'Inst. Principal', 'Inst. Profit', 'Balance', 'Total Installment', 'Status'];
+  const rows: ExcelCellValue[][] = [
+    [safeCompanyUpper(company)],
+    [`Facility ${index + 1}: ${facility.facilityName} (Effective: ${facility.metadata.disbursementDate || 'Unspecified'})`],
+    [
+      'Original Loan Amount:',
+      nCell(facility.metadata.originalLoanAmount ?? 0),
+      'Opening Principal:',
+      nCell(facility.metadata.openingOutstandingPrincipal ?? 0),
+      'Rescheduled Principal:',
+      nCell(facility.metadata.rescheduledPrincipal ?? facility.metadata.investmentMade ?? facility.grandTotalPrincipal),
+      facility.metadata.interval || 'Monthly',
+    ],
+    [],
+    headers,
+    ...facility.rows.map(r => [
+      r.eventType,
+      r.emiDateRaw,
+      nCell(r.instPrincipal),
+      nCell(r.instProfit),
+      nCell(r.balance),
+      nCell(r.totalInstallment),
+      r.isPreEffectiveDate ? 'Excluded (Pre-Effective)' : 'Active',
+    ]),
+    [
+      'Facility Total :',
+      '',
+      nCell(facility.grandTotalPrincipal),
+      nCell(facility.grandTotalProfit),
+      nCell(facility.closingBalance),
+      nCell(facility.grandTotalDebtService),
+      '',
+    ],
+  ];
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  applyColumnWidths(ws, [22, 14, 18, 16, 18, 18, 22]);
+  return ws;
+}
+
+function buildLoanIntegrationAuditWorksheet(
+  company: CompanyProfile,
+  report: LoanIntegrationReport,
+  schedule?: ParsedRepaymentSchedule | null
+): XLSX.WorkSheet {
+  const recon = report.reconciliation;
+  const zeroVal = report.finalZeroBalance;
+  const excludedCount = schedule?.preEffectiveDateRowsCount ?? 0;
+  const rows: ExcelCellValue[][] = [
+    [safeCompanyUpper(company)],
+    ['COMPREHENSIVE LOAN RESCHEDULING RECONCILIATION, ROLL-FORWARD & 16-ITEM AUDIT CHECKLIST'],
+    [],
+    ['1. RESCHEDULING EFFECTIVE DATE & CLASSIFICATION'],
+    ['Financial Year End', company.financialYearEnd, 'Timing Classification', recon.timingClassification],
+    ['Effective Date (Raw / ISO)', recon.effectiveDateISO || recon.effectiveDateRaw || 'Not Specified', 'Effective Financial Year', recon.effectiveFinancialYear ?? 'N/A'],
+    ['Multi-Facility Count', report.facilityCount, 'Pre-Effective Rows Excluded', excludedCount],
+    [],
+    ['2. RESCHEDULING DATE BALANCE RECONCILIATION'],
+    ['Pre-Rescheduling FY End Balance', nCell(recon.calculatedOutstandingPrincipal), 'Schedule Rescheduled Principal', nCell(recon.scheduleRescheduledPrincipal)],
+    ['Difference (Schedule - Calculated)', nCell(recon.difference), 'Discrepancy Flagged', recon.hasDiscrepancy ? 'YES — Manual Review Required' : 'NO — Matched'],
+    ['Verified Opening Principal Used', nCell(recon.verifiedRescheduledPrincipal), 'Resolution Status', recon.userVerifiedOverride ? 'USER VERIFIED OVERRIDE' : recon.hasDiscrepancy ? 'PENDING REVIEW' : 'MATCHED'],
+    [],
+    ['3. CONTINUOUS LONG-TERM LOAN ROLL-FORWARD LEDGER (BALANCE SHEET TIE-OUT)'],
+    ['Financial Year', 'Phase', 'Opening LT Loan', 'Additions / Borrowed', 'Principal Repaid', 'Closing LT Loan', 'BS Long-Term Borrowings', 'Finance Cost', 'Continuity', 'Zero-Balance / Shortfall'],
+    ...report.rollForwardYears.map((y, idx) => {
+      const isTerminal = idx === report.rollForwardYears.length - 1;
+      const unamortizedResidual = isTerminal && y.closingLongTermLoan > 0.05;
+      return [
+        `FY ${y.year}`,
+        y.isProjected ? 'Projected' : 'Historical',
+        nCell(y.openingLongTermLoan),
+        nCell(y.additionalBorrowings),
+        nCell(y.principalRepayment),
+        nCell(y.closingLongTermLoan),
+        nCell(y.statementClosingLongTermLoan),
+        nCell(y.financeCost),
+        Math.abs(y.continuityGapFromPriorClosing) <= 0.05 ? 'OK' : 'BROKEN',
+        y.hasNegativeClosingError ? 'NEGATIVE ERROR' : unamortizedResidual ? 'UNAMORTIZED RESIDUAL' : 'OK',
+      ];
+    }),
+    [],
+    ['4. FINAL ZERO-BALANCE VALIDATION'],
+    ['Expected Final Closing Balance', nCell(zeroVal.expectedFinalClosingPrincipal), 'Actual Final Year Closing Balance', nCell(zeroVal.actualFinalProjectedClosingLoan)],
+    ['Zero-Balance Achieved', zeroVal.isZeroBalanced ? 'YES (0.00)' : 'NO', 'First Variance Year', zeroVal.firstDiscrepancyYear ?? 'None'],
+    ['Validation Explanation', zeroVal.discrepancyExplanation || zeroVal.status],
+    [],
+    ['5. MANDATORY 16-ITEM PRE-OUTPUT VALIDATION CHECKLIST'],
+    ['Item ID', 'Requirement', 'Status', 'Verification Detail'],
+    ...report.checklist.map(c => [c.code, c.label, c.severity.toUpperCase(), c.detail]),
+  ];
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  applyColumnWidths(ws, [16, 38, 22, 22, 18, 18, 22, 16, 14, 24]);
+  return ws;
+}
+
+function buildLoanIntegrationDocxElements(
+  company: CompanyProfile,
+  report: LoanIntegrationReport,
+  usableW: number,
+  schedule?: ParsedRepaymentSchedule | null
+): (Paragraph | Table)[] {
+  const recon = report.reconciliation;
+  const zeroVal = report.finalZeroBalance;
+  const elems: (Paragraph | Table)[] = [];
+
+  if (schedule?.facilities && schedule.facilities.length > 1) {
+    elems.push(new Paragraph({ children: [new PageBreak()] }));
+    elems.push(docxSectionHeaderBanner(company, 'MULTI-FACILITY LOAN BREAKDOWN (SEPARATE FACILITY TOTALS)', usableW));
+    elems.push(new Paragraph({ spacing: { before: 80, after: 80 }, children: [] }));
+    elems.push(
+      createDocxTable(
+        ['Facility', 'Effective Date', 'Original Loan', 'Opening Principal', 'Rescheduled Principal', 'Scheduled Principal', 'Scheduled Profit', 'Closing Balance'],
+        schedule.facilities.map((f, i) => [
+          `${i + 1}. ${f.facilityName}`,
+          f.metadata.disbursementDate || '-',
+          f.metadata.originalLoanAmount ?? 0,
+          f.metadata.openingOutstandingPrincipal ?? 0,
+          f.metadata.rescheduledPrincipal ?? f.metadata.investmentMade ?? f.grandTotalPrincipal,
+          f.grandTotalPrincipal,
+          f.grandTotalProfit,
+          f.closingBalance,
+        ]),
+        { theme: 'section76', font: 'Helvetica', fontSizePt: 7.4, totalWidthTwips: usableW, leftColsCount: 2 }
+      )
+    );
+  }
+
+  elems.push(new Paragraph({ children: [new PageBreak()] }));
+  elems.push(docxSectionHeaderBanner(company, 'LOAN RESCHEDULING RECONCILIATION, ROLL-FORWARD & 16-ITEM AUDIT', usableW));
+  elems.push(new Paragraph({ spacing: { before: 80, after: 60 }, children: [] }));
+  elems.push(
+    createDocxTable(
+      ['Reconciliation Parameter', 'Value', 'Audit Control Metric', 'Status / Value'],
+      [
+        ['Effective Date (ISO)', recon.effectiveDateISO || recon.effectiveDateRaw || 'Not Specified', 'Timing Classification', recon.timingClassification],
+        ['Pre-Rescheduling Calculated Principal', recon.calculatedOutstandingPrincipal, 'Schedule Rescheduled Principal', recon.scheduleRescheduledPrincipal],
+        ['Principal Discrepancy (Sched - Calc)', recon.difference, 'Verified Opening Principal', recon.verifiedRescheduledPrincipal],
+        ['Final Year Actual Closing Loan', zeroVal.actualFinalProjectedClosingLoan, 'Zero-Balance Achieved', zeroVal.isZeroBalanced ? 'YES (0.00)' : `NO (${fmtExportNum(zeroVal.actualFinalProjectedClosingLoan)})`],
+      ],
+      { theme: 'previous_grid', font: 'Helvetica', fontSizePt: 7.5, totalWidthTwips: usableW, boldColIndices: [0, 2] }
+    )
+  );
+  elems.push(new Paragraph({ spacing: { before: 80, after: 60 }, children: [] }));
+  elems.push(
+    createDocxTable(
+      ['FY', 'Phase', 'Opening Loan', 'Additions', 'Principal Repaid', 'Closing Loan', 'BS Long-Term Loan', 'Finance Cost', 'Status'],
+      report.rollForwardYears.map(y => [
+        String(y.year),
+        y.isProjected ? 'Projected' : 'Historical',
+        y.openingLongTermLoan,
+        y.additionalBorrowings,
+        y.principalRepayment,
+        y.closingLongTermLoan,
+        y.statementClosingLongTermLoan,
+        y.financeCost,
+        Math.abs(y.continuityGapFromPriorClosing) <= 0.05 && !y.hasNegativeClosingError ? 'OK' : 'CHECK',
+      ]),
+      { theme: 'section76', font: 'Helvetica', fontSizePt: 7.2, totalWidthTwips: usableW, leftColsCount: 2 }
+    )
+  );
+  elems.push(new Paragraph({ spacing: { before: 80, after: 60 }, children: [] }));
+  elems.push(
+    createDocxTable(
+      ['ID', '16-Item Pre-Output Validation Check', 'Status', 'Audit Detail'],
+      report.checklist.map(c => [c.code, c.label, c.severity.toUpperCase(), c.detail]),
+      { theme: 'section76', font: 'Helvetica', fontSizePt: 7.0, totalWidthTwips: usableW, leftColsCount: 4 }
+    )
+  );
+  return elems;
+}
+
+function renderLoanIntegrationPdfPages(
+  doc: jsPDF,
+  company: CompanyProfile,
+  report: LoanIntegrationReport,
+  schedule?: ParsedRepaymentSchedule | null
+) {
+  if (schedule?.facilities && schedule.facilities.length > 1) {
+    doc.addPage();
+    renderPdfHeader(doc, company, 'MULTI-FACILITY LOAN BREAKDOWN (SEPARATE FACILITY TOTALS)');
+    autoTable(doc, {
+      head: [['Facility', 'Effective Date', 'Original Loan', 'Opening Principal', 'Rescheduled Principal', 'Scheduled Principal', 'Scheduled Profit', 'Closing Balance']],
+      body: schedule.facilities.map((f, i) => [
+        `${i + 1}. ${f.facilityName}`,
+        f.metadata.disbursementDate || '-',
+        fmtExportNum(f.metadata.originalLoanAmount ?? 0),
+        fmtExportNum(f.metadata.openingOutstandingPrincipal ?? 0),
+        fmtExportNum(f.metadata.rescheduledPrincipal ?? f.metadata.investmentMade ?? f.grandTotalPrincipal),
+        fmtExportNum(f.grandTotalPrincipal),
+        fmtExportNum(f.grandTotalProfit),
+        fmtExportNum(f.closingBalance),
+      ]),
+      startY: 28,
+      styles: { fontSize: 7.2, cellPadding: 1.5 },
+      headStyles: { fillColor: [30, 41, 59] },
+      margin: { left: 14, right: 14 },
+    });
+  }
+
+  doc.addPage();
+  renderPdfHeader(doc, company, 'LOAN RESCHEDULING RECONCILIATION & CONTINUOUS ROLL-FORWARD LEDGER');
+  const recon = report.reconciliation;
+  const zeroVal = report.finalZeroBalance;
+  autoTable(doc, {
+    body: [
+      ['Effective Date', recon.effectiveDateISO || recon.effectiveDateRaw || 'Not Specified', 'Classification', recon.timingClassification],
+      ['Calculated Pre-Rescheduling Balance', fmtExportNum(recon.calculatedOutstandingPrincipal), 'Schedule Rescheduled Principal', fmtExportNum(recon.scheduleRescheduledPrincipal)],
+      ['Difference (Schedule - Calculated)', fmtExportNum(recon.difference), 'Verified Opening Principal', fmtExportNum(recon.verifiedRescheduledPrincipal)],
+      ['Final Year Closing Balance', fmtExportNum(zeroVal.actualFinalProjectedClosingLoan), 'Zero-Balance Validation', zeroVal.isZeroBalanced ? 'YES (0.00)' : `Variance (${zeroVal.firstDiscrepancyYear ?? 'Terminal'})`],
+    ],
+    startY: 26,
+    theme: 'grid',
+    styles: { fontSize: 7.3, cellPadding: 1.4 },
+    margin: { left: 14, right: 14 },
+  });
+  const afterReconY = ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 60) + 4;
+  autoTable(doc, {
+    head: [['FY', 'Phase', 'Opening Loan', 'Additions', 'Principal Repaid', 'Closing Loan', 'BS Long-Term Loan', 'Finance Cost', 'Status']],
+    body: report.rollForwardYears.map(y => [
+      String(y.year),
+      y.isProjected ? 'Projected' : 'Historical',
+      fmtExportNum(y.openingLongTermLoan),
+      fmtExportNum(y.additionalBorrowings),
+      fmtExportNum(y.principalRepayment),
+      fmtExportNum(y.closingLongTermLoan),
+      fmtExportNum(y.statementClosingLongTermLoan),
+      fmtExportNum(y.financeCost),
+      Math.abs(y.continuityGapFromPriorClosing) <= 0.05 && !y.hasNegativeClosingError ? 'OK' : 'CHECK',
+    ]),
+    startY: afterReconY,
+    styles: { fontSize: 7.0, cellPadding: 1.3 },
+    headStyles: { fillColor: [30, 41, 59] },
+    margin: { left: 14, right: 14 },
+  });
+
+  doc.addPage();
+  renderPdfHeader(doc, company, 'MANDATORY 16-ITEM PRE-OUTPUT LOAN VALIDATION CHECKLIST');
+  autoTable(doc, {
+    head: [['ID', 'Checklist Criterion', 'Status', 'Audit Verification Detail']],
+    body: report.checklist.map(c => [c.code, c.label, c.severity.toUpperCase(), c.detail]),
+    startY: 28,
+    styles: { fontSize: 7.2, cellPadding: 1.5 },
+    headStyles: { fillColor: [30, 41, 59] },
+    margin: { left: 14, right: 14 },
+  });
+}
+
 export function exportRepaymentScheduleExcel(
   company: CompanyProfile,
   schedule: ParsedRepaymentSchedule,
   dscrData?: DebtServiceCoverageYear[],
-  filename = `${sanitizeFilePrefix(company.companyName)}_Repayment_Schedule.xlsx`
+  filename = `${sanitizeFilePrefix(company.companyName)}_Repayment_Schedule.xlsx`,
+  loanReport?: LoanIntegrationReport
 ) {
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, buildRepaymentScheduleWorksheet(company, schedule), '1. Repayment Schedule');
@@ -2496,6 +2749,15 @@ export function exportRepaymentScheduleExcel(
   if (activeDscr.length > 0) {
     XLSX.utils.book_append_sheet(wb, buildDebtServiceCoverageWorksheet(company, activeDscr), '3. DSCR Justification');
   }
+  if (schedule.facilities && schedule.facilities.length > 1) {
+    schedule.facilities.forEach((fac, idx) => {
+      const sheetTitle = `Fac ${idx + 1} ${fac.facilityName}`.slice(0, 31);
+      XLSX.utils.book_append_sheet(wb, buildFacilityBreakdownWorksheet(company, fac, idx), sheetTitle);
+    });
+  }
+  if (loanReport) {
+    XLSX.utils.book_append_sheet(wb, buildLoanIntegrationAuditWorksheet(company, loanReport, schedule), 'Loan Audit & Roll-Forward');
+  }
   writeWorkbookStyled(wb, filename);
 }
 
@@ -2503,7 +2765,8 @@ export async function exportRepaymentScheduleWord(
   company: CompanyProfile,
   schedule: ParsedRepaymentSchedule,
   dscrData?: DebtServiceCoverageYear[],
-  filename = `${sanitizeFilePrefix(company.companyName)}_Repayment_Schedule.docx`
+  filename = `${sanitizeFilePrefix(company.companyName)}_Repayment_Schedule.docx`,
+  loanReport?: LoanIntegrationReport
 ) {
   const usableW = docxUsableWidthTwips('landscape', 14);
   const metaRows = buildRepaymentScheduleMetadataRows(schedule);
@@ -2709,6 +2972,7 @@ export async function exportRepaymentScheduleWord(
                 ),
               ]
             : []),
+          ...(loanReport ? buildLoanIntegrationDocxElements(company, loanReport, usableW, schedule) : []),
         ],
       },
     ],
@@ -2721,7 +2985,8 @@ export function exportRepaymentSchedulePdf(
   company: CompanyProfile,
   schedule: ParsedRepaymentSchedule,
   dscrData?: DebtServiceCoverageYear[],
-  filename = `${sanitizeFilePrefix(company.companyName)}_Repayment_Schedule.pdf`
+  filename = `${sanitizeFilePrefix(company.companyName)}_Repayment_Schedule.pdf`,
+  loanReport?: LoanIntegrationReport
 ) {
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   renderPdfHeader(doc, company, 'REPAYMENT SCHEDULE (EXACT AUTOMATED INSTALLMENT LEDGER)');
@@ -2836,6 +3101,10 @@ export function exportRepaymentSchedulePdf(
     });
   }
 
+  if (loanReport) {
+    renderLoanIntegrationPdfPages(doc, company, loanReport, schedule);
+  }
+
   const totalPages = doc.getNumberOfPages();
   for (let i = 1; i <= totalPages; i++) {
     doc.setPage(i);
@@ -2860,7 +3129,8 @@ export function exportCompletePackageExcel(
   filename = `${sanitizeFilePrefix(company.companyName)}_Complete_Financial_Package.xlsx`,
   debtServiceCoverage?: DebtServiceCoverageYear[],
   options?: ExportSyncOptions,
-  parsedSchedule?: ParsedRepaymentSchedule | null
+  parsedSchedule?: ParsedRepaymentSchedule | null,
+  loanReport?: LoanIntegrationReport
 ) {
   const wb = XLSX.utils.book_new();
 
@@ -2904,6 +3174,16 @@ export function exportCompletePackageExcel(
   if (parsedSchedule && parsedSchedule.rows.length > 0) {
     const schedTab = activeDscr.length > 0 ? '8. Repayment Schedule' : '7. Repayment Schedule';
     XLSX.utils.book_append_sheet(wb, buildRepaymentScheduleWorksheet(company, parsedSchedule), schedTab);
+    if (parsedSchedule.facilities && parsedSchedule.facilities.length > 1) {
+      parsedSchedule.facilities.forEach((fac, idx) => {
+        const sheetTitle = `Fac ${idx + 1} ${fac.facilityName}`.slice(0, 31);
+        XLSX.utils.book_append_sheet(wb, buildFacilityBreakdownWorksheet(company, fac, idx), sheetTitle);
+      });
+    }
+  }
+
+  if (loanReport) {
+    XLSX.utils.book_append_sheet(wb, buildLoanIntegrationAuditWorksheet(company, loanReport), '9. Loan Roll-Forward & Audit');
   }
 
   writeWorkbookStyled(wb, filename);
@@ -3696,7 +3976,8 @@ export async function exportCompletePackageWord(
   filename = `${sanitizeFilePrefix(company.companyName)}_Complete_Package.docx`,
   debtServiceCoverage?: DebtServiceCoverageYear[],
   options?: ExportSyncOptions,
-  parsedSchedule?: ParsedRepaymentSchedule | null
+  parsedSchedule?: ParsedRepaymentSchedule | null,
+  loanReport?: LoanIntegrationReport
 ) {
   const isHeaders = ['Item', ...incomeData.map(d => `${d.year}${d.isProjected ? ' (P)' : ''}`)];
   const isRows = buildSyncIncomeTextRows(incomeData, options);
@@ -3947,6 +4228,7 @@ export async function exportCompletePackageWord(
                 }),
               ]
             : []),
+          ...(loanReport ? buildLoanIntegrationDocxElements(company, loanReport, usableW, parsedSchedule) : []),
         ],
       },
     ],
@@ -4142,7 +4424,8 @@ export function exportCompletePackagePdf(
   filename = `${sanitizeFilePrefix(company.companyName)}_Complete_Financial_Package.pdf`,
   debtServiceCoverage?: DebtServiceCoverageYear[],
   options?: ExportSyncOptions,
-  parsedSchedule?: ParsedRepaymentSchedule | null
+  parsedSchedule?: ParsedRepaymentSchedule | null,
+  loanReport?: LoanIntegrationReport
 ) {
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
 
@@ -4410,6 +4693,10 @@ export function exportCompletePackagePdf(
       },
       margin: { left: 14, right: 14 },
     });
+  }
+
+  if (loanReport) {
+    renderLoanIntegrationPdfPages(doc, company, loanReport, parsedSchedule);
   }
 
   const totalPages = doc.getNumberOfPages();
@@ -6098,7 +6385,8 @@ export function exportProjectedFinancialsExcel(
   filenameOrOptions?: string | ExportSyncOptions,
   explicitOptions?: ExportSyncOptions,
   parsedSchedule?: ParsedRepaymentSchedule | null,
-  debtServiceCoverage?: DebtServiceCoverageYear[]
+  debtServiceCoverage?: DebtServiceCoverageYear[],
+  loanReport?: LoanIntegrationReport
 ) {
   if (projData.length === 0) return;
   const { filename: resolvedFilename, options } = resolveFilenameAndOptions(
@@ -6733,7 +7021,7 @@ export function exportProjectedFinancialsExcel(
   ];
   const projNoteBold = new Set([
     'Subtotal', `Closing ${trRecLbl}`, `Closing ${advLbl}`,
-    'Cash In Hand & Bank', ltLoanLbl, `Closing ${trPayLbl}`, `Closing ${taxPayLbl}`,
+    'Cash In Hand & Bank', ltLoanLbl, `Closing ${ltLoanLbl}`, `Closing ${trPayLbl}`, `Closing ${taxPayLbl}`,
     'Bank Loan', 'Material Consumed', 'Total Direct Expenses', cogsBaseLbl,
     opexLbl, invLbl, 'Bank Charges & Interest',
   ]);
@@ -6842,10 +7130,19 @@ export function exportProjectedFinancialsExcel(
   const activeDscr = (debtServiceCoverage || []).filter(d => d.totalDebtService > 0);
   if (parsedSchedule && parsedSchedule.rows.length > 0) {
     XLSX.utils.book_append_sheet(wb, buildRepaymentScheduleWorksheet(company, parsedSchedule), '6. Repayment Schedule');
+    if (parsedSchedule.facilities && parsedSchedule.facilities.length > 1) {
+      parsedSchedule.facilities.forEach((fac, idx) => {
+        const sheetTitle = `Fac ${idx + 1} ${fac.facilityName}`.slice(0, 31);
+        XLSX.utils.book_append_sheet(wb, buildFacilityBreakdownWorksheet(company, fac, idx), sheetTitle);
+      });
+    }
   }
   if (activeDscr.length > 0) {
     const dscrTab = parsedSchedule && parsedSchedule.rows.length > 0 ? '7. DSCR Justification' : '6. DSCR Justification';
     XLSX.utils.book_append_sheet(wb, buildDebtServiceCoverageWorksheet(company, activeDscr), dscrTab);
+  }
+  if (loanReport) {
+    XLSX.utils.book_append_sheet(wb, buildLoanIntegrationAuditWorksheet(company, loanReport), 'Loan Roll-Forward & Audit');
   }
 
   writeWorkbookStyled(wb, resolvedFilename);
@@ -6857,7 +7154,8 @@ export async function exportProjectedFinancialsWord(
   filenameOrOptions?: string | ExportSyncOptions,
   explicitOptions?: ExportSyncOptions,
   parsedSchedule?: ParsedRepaymentSchedule | null,
-  debtServiceCoverage?: DebtServiceCoverageYear[]
+  debtServiceCoverage?: DebtServiceCoverageYear[],
+  loanReport?: LoanIntegrationReport
 ) {
   if (projData.length === 0) return;
   const { filename: resolvedFilename, options } = resolveFilenameAndOptions(
@@ -6983,7 +7281,7 @@ export async function exportProjectedFinancialsWord(
 
   const noteBoldSet = new Set([
     'Subtotal', `Closing ${trRecLbl}`, `Closing ${advLbl}`,
-    'Cash In Hand & Bank', ltLoanLbl, `Closing ${trPayLbl}`, `Closing ${taxPayLbl}`,
+    'Cash In Hand & Bank', ltLoanLbl, `Closing ${ltLoanLbl}`, `Closing ${trPayLbl}`, `Closing ${taxPayLbl}`,
     'Bank Loan', 'Material Consumed', 'Total Direct Expenses', cogsBaseLbl,
     opexLbl, invLbl, 'Bank Charges & Interest', 'Add: Direct Expenses',
   ]);
@@ -7332,6 +7630,7 @@ export async function exportProjectedFinancialsWord(
                 ),
               ]
             : []),
+          ...(loanReport ? buildLoanIntegrationDocxElements(company, loanReport, usableW, parsedSchedule) : []),
         ],
       },
     ],
@@ -7346,7 +7645,8 @@ export function exportProjectedFinancialsPdf(
   filenameOrOptions?: string | ExportSyncOptions,
   explicitOptions?: ExportSyncOptions,
   parsedSchedule?: ParsedRepaymentSchedule | null,
-  debtServiceCoverage?: DebtServiceCoverageYear[]
+  debtServiceCoverage?: DebtServiceCoverageYear[],
+  loanReport?: LoanIntegrationReport
 ) {
   if (projData.length === 0) return;
   const { filename: resolvedFilename, options } = resolveFilenameAndOptions(
@@ -7594,7 +7894,7 @@ export function exportProjectedFinancialsPdf(
   const startY4 = drawProjHeader('Notes to the Financial Statements', formatFyProjectedYearEnded(maxYear, company.financialYearEnd), true);
   const noteBoldSet = new Set([
     'Subtotal', `Closing ${trRecLbl}`, `Closing ${advLbl}`,
-    'Cash In Hand & Bank', ltLoanLbl, `Closing ${trPayLbl}`, `Closing ${taxPayLbl}`,
+    'Cash In Hand & Bank', ltLoanLbl, `Closing ${ltLoanLbl}`, `Closing ${trPayLbl}`, `Closing ${taxPayLbl}`,
     'Bank Loan', 'Material Consumed', 'Total Direct Expenses', cogsBaseLbl,
     opexLbl, invLbl, 'Bank Charges & Interest',
   ]);
@@ -7798,6 +8098,10 @@ export function exportProjectedFinancialsPdf(
       headStyles: { fillColor: [30, 41, 59], textColor: [255, 255, 255], fontStyle: 'bold' },
       margin: { left: 10, right: 10 },
     });
+  }
+
+  if (loanReport) {
+    renderLoanIntegrationPdfPages(doc, company, loanReport, parsedSchedule);
   }
 
   doc.save(resolvedFilename);

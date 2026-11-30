@@ -14,6 +14,8 @@ import {
   CharteredAuditFinding,
   CharteredAuditPassedCheck,
   CharteredAuditReport,
+  LoanIntegrationReport,
+  LoanUserVerificationOverrides,
 } from '../types/financial';
 import {
   DEFAULT_PROJECTION_ASSUMPTIONS,
@@ -26,6 +28,7 @@ import {
   deriveDependentFinancials,
   recalculateYearOnLoanOrRateChange,
   generateAutomaticPrimaryDrivers,
+  computeComprehensiveLoanIntegration,
 } from './financialEngine';
 
 export interface RunAuditParams {
@@ -42,6 +45,8 @@ export interface RunAuditParams {
   statementConfig: StatementConfigItem[];
   parsedSchedule?: ParsedRepaymentSchedule | null;
   isScheduleImplemented?: boolean;
+  loanIntegrationReport?: LoanIntegrationReport;
+  loanVerificationOverrides?: LoanUserVerificationOverrides;
 }
 
 const r2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -517,18 +522,123 @@ export function runComprehensiveCharteredAudit(params: RunAuditParams): Chartere
     }
   });
 
-  // Final Projected Year Long-Term Borrowings NIL (0) Check when Schedule Expects Complete Settlement
+  // Final Projected Year Long-Term Borrowings NIL (0) & Loan Roll-Forward Reconciliation Checks
+  const loanReport =
+    params.loanIntegrationReport ??
+    computeComprehensiveLoanIntegration({
+      allYearsInputs: inputs,
+      companyProfile,
+      assumptions,
+      parsedSchedule,
+      isScheduleImplemented: Boolean(isScheduleImplemented),
+      verificationOverrides: params.loanVerificationOverrides,
+    });
+
+  if (parsedSchedule && (parsedSchedule.missingOrAmbiguousFields?.length ?? 0) > 0) {
+    findings.push({
+      id: 'audit-schedule-missing-ambiguous-fields',
+      severity: 'warning',
+      category: 'Loan Rescheduling & Debt Servicing',
+      standardRef: 'Repayment Schedule Data Completeness',
+      title: `${parsedSchedule.missingOrAmbiguousFields!.length} Missing or Ambiguous Schedule Field(s)`,
+      description: parsedSchedule.missingOrAmbiguousFields!.map(m => `${m.label}: ${m.message}`).join(' '),
+      impactSummary: 'Loan recognition avoids fabricating missing dates or amounts; confirm these fields in Repayment Schedule Studio.',
+      currentValue: `${parsedSchedule.missingOrAmbiguousFields!.length} unconfirmed field(s)`,
+      expectedValue: 'All 11 schedule parameters confirmed',
+      isAutoRectifiable: false,
+      requiresManualVerification: true,
+      manualGuidance: 'Open Repayment Schedule Studio and enter or confirm the highlighted missing/ambiguous values.',
+    });
+  }
+
+  if (loanReport.hasSchedule && loanReport.reconciliation.hasDiscrepancy) {
+    findings.push({
+      id: 'audit-rescheduling-date-discrepancy',
+      year: loanReport.reconciliation.effectiveFinancialYear,
+      severity: 'warning',
+      category: 'Loan Rescheduling & Debt Servicing',
+      standardRef: 'Rescheduling Date Balance Reconciliation',
+      title: `Rescheduling Date Principal Discrepancy (${fmtNum(loanReport.reconciliation.difference)})`,
+      description: `Calculated historical outstanding principal before rescheduling (${fmtNum(loanReport.reconciliation.calculatedOutstandingPrincipal)}) differs from Schedule Rescheduled Principal (${fmtNum(loanReport.reconciliation.scheduleRescheduledPrincipal)}).`,
+      impactSummary: 'Discrepancy is NOT auto-adjusted as fresh borrowing. Manual confirmation is required.',
+      currentValue: fmtNum(loanReport.reconciliation.scheduleRescheduledPrincipal),
+      expectedValue: fmtNum(loanReport.reconciliation.calculatedOutstandingPrincipal),
+      isAutoRectifiable: false,
+      requiresManualVerification: true,
+      manualGuidance: 'Verify historical opening loan/repayments in Financial Data Entry or enter Verified Opening Rescheduled Principal override in Repayment Schedule Studio.',
+    });
+  }
+
+  for (const rf of loanReport.rollForwardYears) {
+    if (rf.hasNegativeClosingError) {
+      findings.push({
+        id: `audit-negative-lt-loan-${rf.year}`,
+        year: rf.year,
+        severity: 'critical',
+        category: 'Loan Rescheduling & Debt Servicing',
+        standardRef: 'BS Long-Term Loan Continuity',
+        title: `Negative Long-Term Loan Balance Detected (${rf.year})`,
+        description: `Long-Term Loan Roll-Forward computes a negative balance (${fmtNum(rf.closingLongTermLoan)}) in ${rf.year}.`,
+        impactSummary: 'Repayments exceed opening principal plus authorized additions.',
+        currentValue: fmtNum(rf.closingLongTermLoan),
+        expectedValue: '>= 0.00',
+        isAutoRectifiable: false,
+        requiresManualVerification: true,
+        manualGuidance: 'Verify schedule principal installments or historical opening loan balance.',
+      });
+    } else if (Math.abs(rf.continuityGapFromPriorClosing) > 0.5) {
+      findings.push({
+        id: `audit-lt-continuity-gap-${rf.year}`,
+        year: rf.year,
+        severity: 'warning',
+        category: 'Loan Rescheduling & Debt Servicing',
+        standardRef: 'Inter-Year Loan Roll-Forward Continuity',
+        title: `Opening vs. Prior Closing Loan Gap (${rf.year})`,
+        description: `Opening Long-Term Loan (${fmtNum(rf.openingLongTermLoan)}) differs from prior year roll-forward closing by ${fmtNum(rf.continuityGapFromPriorClosing)}.`,
+        impactSummary: 'Opening debt does not equal prior year Balance Sheet closing debt.',
+        currentValue: fmtNum(rf.openingLongTermLoan),
+        expectedValue: fmtNum(r2(rf.openingLongTermLoan - rf.continuityGapFromPriorClosing)),
+        isAutoRectifiable: false,
+        requiresManualVerification: true,
+        manualGuidance: 'Reconcile Balance Sheet Long-Term Borrowings roll-forward inputs for consistency.',
+      });
+    }
+  }
+
   const projInputsOnly = inputs.filter(y => y.isProjected);
   const finalProjInp = projInputsOnly[projInputsOnly.length - 1];
+  const scheduleHasNonZeroResidual = Boolean(
+    isScheduleImplemented &&
+      parsedSchedule?.isValid &&
+      parsedSchedule.closingBalance !== undefined &&
+      Math.abs(parsedSchedule.closingBalance) >= 0.05
+  );
   const expectZeroFinalLt = Boolean(
-    isScheduleImplemented ||
-      (parsedSchedule?.isValid &&
-        parsedSchedule.closingBalance !== undefined &&
-        Math.abs(parsedSchedule.closingBalance) < 0.05)
+    !scheduleHasNonZeroResidual &&
+      (isScheduleImplemented ||
+        (parsedSchedule?.isValid &&
+          parsedSchedule.closingBalance !== undefined &&
+          Math.abs(parsedSchedule.closingBalance) < 0.05))
   );
   if (finalProjInp && isElementActive('bs_longTermBorrowings')) {
     const finalLtBs = balanceSheets.find(b => b.year === finalProjInp.year)?.longTermBorrowings ?? finalProjInp.longTermBorrowings ?? 0;
-    if (expectZeroFinalLt && finalLtBs > 0.05) {
+    if (scheduleHasNonZeroResidual && Math.abs(finalLtBs) > 0.05) {
+      findings.push({
+        id: `audit-final-year-lt-unamortized-${finalProjInp.year}`,
+        year: loanReport.finalZeroBalance.firstDiscrepancyYear ?? finalProjInp.year,
+        severity: 'warning',
+        category: 'Loan Rescheduling & Debt Servicing',
+        standardRef: 'Final Loan Zero-Balance Validation',
+        title: `Unamortized Long-Term Loan Variance at Terminal Year (${finalProjInp.year})`,
+        description: loanReport.finalZeroBalance.discrepancyExplanation || `Schedule principal repayments leave ${fmtNum(finalLtBs)} unamortized at end of projection horizon (carried forward without manipulation).`,
+        impactSummary: 'Terminal Long-Term Borrowings remain > 0 because scheduled principal repayments do not fully amortize the verified opening balance.',
+        currentValue: fmtNum(finalLtBs),
+        expectedValue: '0.00 (on full amortization)',
+        isAutoRectifiable: false,
+        requiresManualVerification: true,
+        manualGuidance: 'Extend schedule horizon or confirm whether unamortized balloon/residual principal is intentional.',
+      });
+    } else if (expectZeroFinalLt && finalLtBs > 0.05) {
       schedLockGapCount++;
       findings.push({
         id: `audit-final-year-lt-not-nil-${finalProjInp.year}`,
@@ -822,6 +932,10 @@ export function applyInstantAuditRectifications(
         nextOverrides = clearOverridesMatching(nextOverrides, yr, [], ['cf_financingProceedsBorrowings']);
         workingYears[idx] = updated;
       } else if (action === 'ALIGN_FINANCE_COST_TO_LOAN_RATE') {
+        const hasSettleForYear = actionableFindings.some(
+          af => af.year === yr && af.rectificationAction === 'SETTLE_FINAL_YEAR_LT_BORROWINGS'
+        );
+        if (hasSettleForYear) continue;
         nextOverrides = clearOverridesMatching(nextOverrides, yr, [], ['income_financeCost', 'cf_adjFinanceCost', 'cf_financeCostPaid']);
         workingYears[idx] = recalculateYearOnLoanOrRateChange(currYr, prevYr, nextAssumptions, {
           loanRateOverridePct: nextAssumptions.loanInterestRatePct ?? 15.5,
@@ -870,22 +984,40 @@ export function applyInstantAuditRectifications(
         });
       } else if (action === 'SETTLE_FINAL_YEAR_LT_BORROWINGS') {
         nextOverrides = clearOverridesMatching(nextOverrides, yr, [], ['bs_longTermBorrowings']);
-        const residualLt = Math.max(0, currYr.longTermBorrowings || 0);
-        const settledRepayment = r2((currYr.repaymentOfBorrowings || 0) + residualLt);
+        const prevLt = prevYr ? Math.max(0, prevYr.longTermBorrowings || 0) : 0;
+        const currAdd = isScheduleImplemented
+          ? Math.max(0, currYr.authorizedAdditionalBorrowings || 0)
+          : Math.max(0, currYr.financingProceedsBorrowings || 0);
+        const settledRepayment = prevYr
+          ? r2(prevLt + currAdd)
+          : r2((currYr.repaymentOfBorrowings || 0) + Math.max(0, currYr.longTermBorrowings || 0));
         const updatedBase: YearDataInput = {
           ...currYr,
           longTermBorrowings: 0,
           hasCustomLongTermBorrowings: true,
           repaymentOfBorrowings: settledRepayment,
           financingRepaymentBorrowings: -settledRepayment,
+          financingProceedsBorrowings: currAdd,
         };
-        workingYears[idx] = deriveDependentFinancials(
+        const derived = deriveDependentFinancials(
           updatedBase,
           prevYr,
           nextAssumptions,
           updatedBase,
           { targetClosingLT: 0 }
         );
+        workingYears[idx] =
+          isScheduleImplemented && !(currYr.authorizedAdditionalBorrowings && currYr.authorizedAdditionalBorrowings > 0)
+            ? {
+                ...derived,
+                financingProceedsBorrowings: 0,
+                repaymentOfBorrowings: settledRepayment,
+                financingRepaymentBorrowings: -settledRepayment,
+                cashFlowFromFinancing: r2(
+                  (derived.financingProceedsShares || 0) - settledRepayment + (derived.financingDividendsPaid || 0)
+                ),
+              }
+            : derived;
       } else if (action === 'SYNC_CF_CASH_TIE') {
         nextOverrides = clearOverridesMatching(nextOverrides, yr, ['cf_'], ['bs_cashAndEquivalents']);
         const tmpOpts = { statementConfig, cellOverrides: nextOverrides };

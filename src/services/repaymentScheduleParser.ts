@@ -2,10 +2,24 @@ import * as XLSX from 'xlsx';
 import * as pdfjsLib from 'pdfjs-dist';
 import {
   AnnualRepaymentSummary,
+  LoanFacilitySchedule,
+  LoanUserVerificationOverrides,
   ParsedRepaymentSchedule,
   RepaymentInstallmentRow,
   RepaymentScheduleMetadata,
+  RepaymentScheduleMissingField,
 } from '../types/financial';
+
+export function normalizeRepaymentInterval(raw?: string): string | undefined {
+  const s = (raw || '').trim().toLowerCase();
+  if (!s) return undefined;
+  if (s.includes('month')) return 'Monthly';
+  if (s.includes('quarter')) return 'Quarterly';
+  if (s.includes('half') || s.includes('semi')) return 'Half-Yearly';
+  if (s.includes('annual') || s.includes('year')) return 'Annually';
+  if (s.includes('week')) return 'Weekly';
+  return raw?.trim() || undefined;
+}
 
 if (typeof window !== 'undefined' && pdfjsLib.GlobalWorkerOptions) {
   pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
@@ -223,31 +237,158 @@ export function parseScheduleDate(
 export interface RebuildScheduleOptions {
   recalculateRunningBalances?: boolean;
   recalculateRowTotals?: boolean;
+  includePreEffectiveRows?: boolean;
+}
+
+function resolveOpeningPrincipalFromMeta(
+  meta: Partial<RepaymentScheduleMetadata>,
+  disbRow: RepaymentInstallmentRow | undefined,
+  rawTotalPrincipal: number
+): number {
+  return r2(
+    (meta.rescheduledPrincipal && meta.rescheduledPrincipal > 0 ? meta.rescheduledPrincipal : 0) ||
+      (meta.investmentMade && meta.investmentMade > 0 ? meta.investmentMade : 0) ||
+      (meta.openingOutstandingPrincipal && meta.openingOutstandingPrincipal > 0 ? meta.openingOutstandingPrincipal : 0) ||
+      (disbRow && disbRow.balance > 0 ? disbRow.balance : 0) ||
+      rawTotalPrincipal
+  );
+}
+
+function detectMissingOrAmbiguousScheduleFields(
+  meta: RepaymentScheduleMetadata,
+  rows: RepaymentInstallmentRow[],
+  effectiveDateISO: string | undefined,
+  grandTotalPrincipal: number,
+  disbRow: RepaymentInstallmentRow | undefined
+): RepaymentScheduleMissingField[] {
+  const issues: RepaymentScheduleMissingField[] = [];
+  const repRows = rows.filter(r => !r.isDisbursement);
+
+  const rawDisb = meta.effectiveDate || meta.disbursementDate || disbRow?.emiDateRaw;
+  if (!rawDisb || !effectiveDateISO) {
+    issues.push({
+      key: 'disbursementDate',
+      label: 'Disbursement / Effective Date',
+      severity: rawDisb && !effectiveDateISO ? 'ambiguous' : 'missing',
+      message: rawDisb
+        ? `Disbursement / effective date "${rawDisb}" could not be parsed cleanly. Please enter a valid date (DD/MM/YYYY or YYYY-MM-DD).`
+        : 'Loan disbursement / rescheduling effective date is missing from the schedule. Enter the exact date to anchor the transition financial year without fabrication.',
+      extractedValue: rawDisb,
+      suggestedFix: 'Specify effective/disbursement date manually (e.g. 01/01/2026).',
+    });
+  }
+
+  const explicitPrincipalProvided = Boolean(
+    (meta.rescheduledPrincipal && meta.rescheduledPrincipal > 0) ||
+      (meta.investmentMade && meta.investmentMade > 0) ||
+      (meta.openingOutstandingPrincipal && meta.openingOutstandingPrincipal > 0) ||
+      (disbRow && disbRow.balance > 0)
+  );
+  if (!explicitPrincipalProvided) {
+    issues.push({
+      key: 'investmentMade',
+      label: 'Rescheduled / Opening Principal',
+      severity: repRows.length > 0 ? 'ambiguous' : 'missing',
+      message:
+        repRows.length > 0
+          ? `Schedule did not explicitly state the Opening/Rescheduled Principal; temporary sum of scheduled principal installments (${grandTotalPrincipal.toLocaleString(undefined, { maximumFractionDigits: 2 })}) is shown pending confirmation.`
+          : 'Original/rescheduled loan principal is missing from the schedule.',
+      extractedValue: grandTotalPrincipal > 0 ? grandTotalPrincipal : undefined,
+      suggestedFix: 'Enter the exact Opening Outstanding Principal / Rescheduled Principal from the sanction letter.',
+    });
+  }
+
+  if (!meta.firstInstallmentDate && repRows.length === 0) {
+    issues.push({
+      key: 'firstInstallmentDate',
+      label: 'Repayment Commencement Date',
+      severity: 'missing',
+      message: 'First installment / repayment commencement date is missing.',
+      suggestedFix: 'Confirm first repayment installment date.',
+    });
+  }
+
+  if (!meta.expiryDate && repRows.length === 0) {
+    issues.push({
+      key: 'expiryDate',
+      label: 'Final Maturity / Expiry Date',
+      severity: 'missing',
+      message: 'Final repayment / maturity date is missing.',
+      suggestedFix: 'Confirm final loan maturity date.',
+    });
+  }
+
+  if (!normalizeRepaymentInterval(meta.interval)) {
+    issues.push({
+      key: 'interval',
+      label: 'Installment Frequency',
+      severity: 'missing',
+      message: 'Installment frequency (Monthly / Quarterly / Half-Yearly / Annually) was not stated in the schedule header.',
+      extractedValue: meta.interval,
+      suggestedFix: 'Select Monthly, Quarterly, Half-Yearly, or Annually.',
+    });
+  }
+
+  if (repRows.length === 0 || grandTotalPrincipal <= 0) {
+    issues.push({
+      key: 'principalSchedule',
+      label: 'Scheduled Principal Repayments',
+      severity: 'missing',
+      message: 'No positive scheduled Inst. Principal rows were extracted from the schedule.',
+      suggestedFix: 'Verify column headers (EMI Date, Inst. Principal, Inst. Profit) or re-upload.',
+    });
+  } else if (meta.statedTotalPrincipal !== undefined && meta.statedTotalPrincipal > 0 && Math.abs(grandTotalPrincipal - meta.statedTotalPrincipal) > 1.0) {
+    issues.push({
+      key: 'principalSchedule',
+      label: 'Stated vs. Extracted Principal Total',
+      severity: 'ambiguous',
+      message: `Sum of extracted Inst. Principal (${grandTotalPrincipal.toLocaleString(undefined, { maximumFractionDigits: 2 })}) differs from stated Schedule Total (${meta.statedTotalPrincipal.toLocaleString(undefined, { maximumFractionDigits: 2 })}).`,
+      extractedValue: grandTotalPrincipal,
+      suggestedFix: 'Verify individual installment rows or missing pages.',
+    });
+  }
+
+  return issues;
 }
 
 /**
- * Rebuilds year-wise Principal (`Repayment from Borrowings`) and Profit (`Finance Cost`)
- * summaries, auto-computes running balances & row totals when needed/requested,
- * and runs structural & mathematical validation checks.
+ * Computes annual summaries, running balances, and metadata checks for a single facility slice.
  */
-export function rebuildScheduleSummaries(
-  rows: RepaymentInstallmentRow[],
-  metadata: RepaymentScheduleMetadata,
+function buildSingleFacilitySchedule(
+  facilityId: string,
+  facilityName: string,
+  facilityRows: RepaymentInstallmentRow[],
+  facilityMeta: RepaymentScheduleMetadata,
   financialYearEnd: string,
   selectedModelYears: number[],
-  dateFormatOverride?: 'DD/MM/YYYY' | 'MM/DD/YYYY',
+  effectiveFmt: 'DD/MM/YYYY' | 'MM/DD/YYYY',
   options?: RebuildScheduleOptions
-): ParsedRepaymentSchedule {
-  const effectiveFmt = dateFormatOverride || (metadata.dateFormatDetected === 'MM/DD/YYYY' ? 'MM/DD/YYYY' : 'DD/MM/YYYY');
-  const hasAnyUploadedBalance = rows.some(r => !r.isDisbursement && r.balance > 0);
+): {
+  facility: LoanFacilitySchedule;
+  normalizedRows: RepaymentInstallmentRow[];
+  balanceDiscrepancyCount: number;
+  rowTotalDiscrepancyCount: number;
+} {
+  const hasAnyUploadedBalance = facilityRows.some(r => !r.isDisbursement && r.balance > 0);
   const shouldRecalcBalances = Boolean(options?.recalculateRunningBalances) || !hasAnyUploadedBalance;
   const shouldRecalcRowTotals = Boolean(options?.recalculateRowTotals);
+  const includePreEffective = Boolean(options?.includePreEffectiveRows);
 
-  const mappedRows: RepaymentInstallmentRow[] = rows.map((row, idx) => {
+  const disbRowCandidate = facilityRows.find(r => r.isDisbursement);
+  const effectiveDateRawCandidate =
+    facilityMeta.effectiveDate || facilityMeta.disbursementDate || disbRowCandidate?.emiDateRaw;
+  const effectiveDateISO =
+    facilityMeta.effectiveDateISO ||
+    (effectiveDateRawCandidate ? parseScheduleDate(effectiveDateRawCandidate, effectiveFmt) || undefined : undefined) ||
+    disbRowCandidate?.emiDateISO;
+
+  const mappedRows: RepaymentInstallmentRow[] = facilityRows.map((row, idx) => {
     let iso = row.emiDateISO;
-    if (dateFormatOverride && row.emiDateRaw) {
-      const reparsed = parseScheduleDate(row.emiDateRaw, dateFormatOverride);
-      if (reparsed) iso = reparsed;
+    if (row.emiDateRaw && (effectiveFmt === 'DD/MM/YYYY' || effectiveFmt === 'MM/DD/YYYY')) {
+      const reparsed = parseScheduleDate(row.emiDateRaw, effectiveFmt);
+      if (reparsed && facilityMeta.parserMethod !== 'ababil-reference' && facilityMeta.parserMethod !== 'generated') {
+        iso = reparsed;
+      }
     }
     const fy = getFinancialYearForDate(iso, financialYearEnd);
     const instPrincipal = r2(Math.max(0, row.instPrincipal));
@@ -258,12 +399,19 @@ export function rebuildScheduleSummaries(
     const computedRowTotal = row.isDisbursement
       ? 0
       : r2(instPrincipal + instProfit + gestationPayment + overdueGestation + overdueProfit);
-    const totalInstallment = shouldRecalcRowTotals || (!row.isDisbursement && row.totalInstallment <= 0)
-      ? computedRowTotal
-      : r2(row.totalInstallment);
+    const totalInstallment =
+      shouldRecalcRowTotals || (!row.isDisbursement && row.totalInstallment <= 0)
+        ? computedRowTotal
+        : r2(row.totalInstallment);
+    const isPreEffectiveDate = Boolean(
+      !row.isDisbursement && effectiveDateISO && iso && iso < effectiveDateISO
+    );
+
     return {
       ...row,
-      installmentNo: row.isDisbursement ? 0 : (row.installmentNo || idx + 1),
+      facilityId,
+      facilityName,
+      installmentNo: row.isDisbursement ? 0 : row.installmentNo || idx + 1,
       emiDateISO: iso,
       financialYear: fy,
       instPrincipal,
@@ -272,10 +420,10 @@ export function rebuildScheduleSummaries(
       overdueGestation,
       overdueProfit,
       totalInstallment,
+      isPreEffectiveDate,
     };
   });
 
-  // Sort chronologically by ISO date & installment number
   mappedRows.sort((a, b) => {
     if (a.emiDateISO !== b.emiDateISO) return a.emiDateISO.localeCompare(b.emiDateISO);
     if (a.isDisbursement && !b.isDisbursement) return -1;
@@ -283,25 +431,25 @@ export function rebuildScheduleSummaries(
     return a.installmentNo - b.installmentNo;
   });
 
-  // Auto-calculate running Balance if requested or missing from uploaded data
   const disbRow = mappedRows.find(r => r.isDisbursement);
-  const rawTotalPrincipal = r2(mappedRows.filter(r => !r.isDisbursement).reduce((s, r) => s + r.instPrincipal, 0));
-  const openingPrincipal = r2(
-    (metadata.investmentMade && metadata.investmentMade > 0 ? metadata.investmentMade : 0) ||
-    (disbRow && disbRow.balance > 0 ? disbRow.balance : 0) ||
-    rawTotalPrincipal
+  const effectiveActiveRows = mappedRows.filter(
+    r => !r.isDisbursement && (includePreEffective || !r.isPreEffectiveDate)
   );
+  const rawTotalPrincipal = r2(effectiveActiveRows.reduce((s, r) => s + r.instPrincipal, 0));
+  const openingPrincipal = resolveOpeningPrincipalFromMeta(facilityMeta, disbRow, rawTotalPrincipal);
 
   let runningBalance = openingPrincipal;
   let repCounter = 0;
-  const balanceDiscrepancyCount = { count: 0 };
-  const rowTotalDiscrepancyCount = { count: 0 };
+  let balanceDiscrepancyCount = 0;
+  let rowTotalDiscrepancyCount = 0;
 
   const normalizedRows = mappedRows.map(row => {
     if (row.isDisbursement) {
       const disbBal = shouldRecalcBalances
         ? openingPrincipal
-        : (row.balance > 0 ? r2(row.balance) : openingPrincipal);
+        : row.balance > 0
+          ? r2(row.balance)
+          : openingPrincipal;
       runningBalance = disbBal;
       return {
         ...row,
@@ -317,16 +465,24 @@ export function rebuildScheduleSummaries(
     }
 
     repCounter += 1;
+    const isExcludedPreEffective = !includePreEffective && Boolean(row.isPreEffectiveDate);
+    if (isExcludedPreEffective) {
+      return {
+        ...row,
+        installmentNo: repCounter,
+      };
+    }
+
     const expectedBal = r2(Math.max(0, runningBalance - row.instPrincipal));
     const finalBal = shouldRecalcBalances ? expectedBal : r2(row.balance);
     if (!shouldRecalcBalances && Math.abs(expectedBal - row.balance) > 1.0) {
-      balanceDiscrepancyCount.count += 1;
+      balanceDiscrepancyCount += 1;
     }
     const expectedRowTot = r2(
       row.instPrincipal + row.instProfit + row.gestationPayment + row.overdueGestation + row.overdueProfit
     );
     if (!shouldRecalcRowTotals && row.totalInstallment > 0 && Math.abs(expectedRowTot - row.totalInstallment) > 1.0) {
-      rowTotalDiscrepancyCount.count += 1;
+      rowTotalDiscrepancyCount += 1;
     }
     runningBalance = expectedBal;
 
@@ -341,6 +497,9 @@ export function rebuildScheduleSummaries(
   const byYear = new Map<number, AnnualRepaymentSummary>();
 
   for (const row of normalizedRows) {
+    if (!row.isDisbursement && row.isPreEffectiveDate && !includePreEffective) {
+      continue;
+    }
     const existing = byYear.get(row.financialYear) || {
       financialYear: row.financialYear,
       installmentCount: 0,
@@ -356,7 +515,9 @@ export function rebuildScheduleSummaries(
     };
 
     if (row.isDisbursement) {
-      existing.disbursementAmount = r2(existing.disbursementAmount + (row.balance > 0 ? row.balance : (metadata.investmentMade || 0)));
+      existing.disbursementAmount = r2(
+        existing.disbursementAmount + (row.balance > 0 ? row.balance : facilityMeta.investmentMade || openingPrincipal)
+      );
       if (existing.closingBalance === 0 && row.balance > 0) {
         existing.closingBalance = r2(row.balance);
       }
@@ -369,10 +530,10 @@ export function rebuildScheduleSummaries(
       existing.totalOverdueProfit = r2((existing.totalOverdueProfit || 0) + row.overdueProfit);
       existing.totalDebtService = r2(
         existing.totalPrincipal +
-        existing.totalProfit +
-        (existing.totalGestationPayment || 0) +
-        (existing.totalOverdueGestation || 0) +
-        (existing.totalOverdueProfit || 0)
+          existing.totalProfit +
+          (existing.totalGestationPayment || 0) +
+          (existing.totalOverdueGestation || 0) +
+          (existing.totalOverdueProfit || 0)
       );
       existing.closingBalance = r2(row.balance);
     }
@@ -380,51 +541,298 @@ export function rebuildScheduleSummaries(
     byYear.set(row.financialYear, existing);
   }
 
-  // If disbursement happened separately in metadata & year had no disbursement row, attribute Investment Made to disbursement FY
-  if (metadata.investmentMade && metadata.investmentMade > 0) {
+  if ((facilityMeta.rescheduledPrincipal || facilityMeta.investmentMade || 0) > 0) {
+    const disbAmt = r2(facilityMeta.rescheduledPrincipal || facilityMeta.investmentMade || openingPrincipal);
     const hasDisbAmount = Array.from(byYear.values()).some(s => s.disbursementAmount > 0);
-    if (!hasDisbAmount) {
-      const disbISO = metadata.disbursementDate ? parseScheduleDate(metadata.disbursementDate, effectiveFmt) : null;
-      const firstYear = disbISO
-        ? getFinancialYearForDate(disbISO, financialYearEnd)
-        : (normalizedRows[0]?.financialYear ?? new Date().getFullYear());
+    if (!hasDisbAmount && disbAmt > 0) {
+      const firstYear = effectiveDateISO
+        ? getFinancialYearForDate(effectiveDateISO, financialYearEnd)
+        : normalizedRows[0]?.financialYear ?? new Date().getFullYear();
       const entry = byYear.get(firstYear);
       if (entry) {
-        entry.disbursementAmount = r2(metadata.investmentMade);
+        entry.disbursementAmount = disbAmt;
       }
     }
   }
 
   const annualSummaries = Array.from(byYear.values()).sort((a, b) => a.financialYear - b.financialYear);
-  const repaymentOnlyRows = normalizedRows.filter(r => !r.isDisbursement);
+  const includedRepRows = normalizedRows.filter(
+    r => !r.isDisbursement && (includePreEffective || !r.isPreEffectiveDate)
+  );
+  const preEffectiveDateRowsCount = normalizedRows.filter(r => !r.isDisbursement && r.isPreEffectiveDate).length;
 
-  const grandTotalPrincipal = r2(repaymentOnlyRows.reduce((s, r) => s + r.instPrincipal, 0));
-  const grandTotalProfit = r2(repaymentOnlyRows.reduce((s, r) => s + r.instProfit, 0));
-  const grandTotalGestationPayment = r2(repaymentOnlyRows.reduce((s, r) => s + r.gestationPayment, 0));
-  const grandTotalOverdueGestation = r2(repaymentOnlyRows.reduce((s, r) => s + r.overdueGestation, 0));
-  const grandTotalOverdueProfit = r2(repaymentOnlyRows.reduce((s, r) => s + r.overdueProfit, 0));
+  const grandTotalPrincipal = r2(includedRepRows.reduce((s, r) => s + r.instPrincipal, 0));
+  const grandTotalProfit = r2(includedRepRows.reduce((s, r) => s + r.instProfit, 0));
+  const grandTotalGestationPayment = r2(includedRepRows.reduce((s, r) => s + r.gestationPayment, 0));
+  const grandTotalOverdueGestation = r2(includedRepRows.reduce((s, r) => s + r.overdueGestation, 0));
+  const grandTotalOverdueProfit = r2(includedRepRows.reduce((s, r) => s + r.overdueProfit, 0));
   const grandTotalDebtService = r2(
     grandTotalPrincipal +
-    grandTotalProfit +
-    grandTotalGestationPayment +
-    grandTotalOverdueGestation +
-    grandTotalOverdueProfit
+      grandTotalProfit +
+      grandTotalGestationPayment +
+      grandTotalOverdueGestation +
+      grandTotalOverdueProfit
   );
-  const finalClosingBalance = normalizedRows.length > 0 ? r2(normalizedRows[normalizedRows.length - 1].balance) : 0;
+
+  const lastActiveRow = includedRepRows.length > 0 ? includedRepRows[includedRepRows.length - 1] : disbRow;
+  const closingBalance = lastActiveRow ? r2(lastActiveRow.balance) : openingPrincipal;
+  const normalizedInterval = normalizeRepaymentInterval(facilityMeta.interval);
+
+  const enrichedMeta: RepaymentScheduleMetadata = {
+    ...facilityMeta,
+    facilityId,
+    facilityName,
+    interval: normalizedInterval || facilityMeta.interval,
+    rescheduledPrincipal: facilityMeta.rescheduledPrincipal ?? facilityMeta.investmentMade ?? openingPrincipal,
+    investmentMade: facilityMeta.investmentMade ?? facilityMeta.rescheduledPrincipal ?? openingPrincipal,
+    openingOutstandingPrincipal: facilityMeta.openingOutstandingPrincipal ?? disbRow?.balance ?? undefined,
+    effectiveDate: facilityMeta.effectiveDate ?? facilityMeta.disbursementDate ?? disbRow?.emiDateRaw,
+    effectiveDateISO,
+    disbursementDate: facilityMeta.disbursementDate ?? facilityMeta.effectiveDate ?? disbRow?.emiDateRaw,
+    firstInstallmentDate:
+      facilityMeta.firstInstallmentDate ??
+      (includedRepRows.length > 0 ? includedRepRows[0].emiDateRaw : undefined),
+    expiryDate:
+      facilityMeta.expiryDate ??
+      (includedRepRows.length > 0 ? includedRepRows[includedRepRows.length - 1].emiDateRaw : undefined),
+    numberOfInstallments: facilityMeta.numberOfInstallments ?? includedRepRows.length,
+    gestationPeriod: facilityMeta.gestationPeriod ?? '0 Days',
+    lastInstallmentMinimized: facilityMeta.lastInstallmentMinimized ?? 'No',
+    dateFormatDetected: effectiveFmt,
+  };
+
+  const missingOrAmbiguousFields = detectMissingOrAmbiguousScheduleFields(
+    enrichedMeta,
+    normalizedRows,
+    effectiveDateISO,
+    grandTotalPrincipal,
+    disbRow
+  );
+
+  return {
+    facility: {
+      facilityId,
+      facilityName,
+      metadata: enrichedMeta,
+      rows: normalizedRows,
+      annualSummaries,
+      grandTotalPrincipal,
+      grandTotalProfit,
+      grandTotalDebtService,
+      openingPrincipal,
+      closingBalance,
+      effectiveDateISO,
+      effectiveFinancialYear: effectiveDateISO ? getFinancialYearForDate(effectiveDateISO, financialYearEnd) : undefined,
+      preEffectiveDateRowsCount,
+      missingOrAmbiguousFields,
+    },
+    normalizedRows,
+    balanceDiscrepancyCount,
+    rowTotalDiscrepancyCount,
+  };
+}
+
+/**
+ * Rebuilds year-wise Principal (`Repayment from Borrowings`) and Profit (`Finance Cost`)
+ * summaries, auto-computes running balances & row totals when needed/requested,
+ * handles multi-facility grouping & consolidation, and runs structural & mathematical validation checks.
+ */
+export function rebuildScheduleSummaries(
+  rows: RepaymentInstallmentRow[],
+  metadata: RepaymentScheduleMetadata,
+  financialYearEnd: string,
+  selectedModelYears: number[],
+  dateFormatOverride?: 'DD/MM/YYYY' | 'MM/DD/YYYY',
+  options?: RebuildScheduleOptions
+): ParsedRepaymentSchedule {
+  const effectiveFmt = dateFormatOverride || (metadata.dateFormatDetected === 'MM/DD/YYYY' ? 'MM/DD/YYYY' : 'DD/MM/YYYY');
+  const includePreEffective = Boolean(options?.includePreEffectiveRows);
+
+  // Partition rows by facilityId (preserving deterministic order of appearance)
+  const facilityOrder: string[] = [];
+  const rowsByFacility = new Map<string, { name: string; rows: RepaymentInstallmentRow[] }>();
+
+  for (const r of rows) {
+    const fId = r.facilityId || metadata.facilityId || 'facility_1';
+    const fName = r.facilityName || metadata.facilityName || 'Primary Facility';
+    if (!rowsByFacility.has(fId)) {
+      facilityOrder.push(fId);
+      rowsByFacility.set(fId, { name: fName, rows: [] });
+    }
+    rowsByFacility.get(fId)!.rows.push(r);
+  }
+
+  if (facilityOrder.length === 0) {
+    facilityOrder.push(metadata.facilityId || 'facility_1');
+    rowsByFacility.set(facilityOrder[0], {
+      name: metadata.facilityName || 'Primary Facility',
+      rows: [],
+    });
+  }
+
+  const facilityResults = facilityOrder.map((fId, idx) => {
+    const group = rowsByFacility.get(fId)!;
+    const isSingle = facilityOrder.length === 1;
+    const fMeta: RepaymentScheduleMetadata = isSingle
+      ? metadata
+      : {
+          ...metadata,
+          facilityId: fId,
+          facilityName: group.name,
+          // Avoid leaking overall consolidated stated totals onto individual facility slices
+          statedTotalPrincipal: undefined,
+          statedTotalProfit: undefined,
+          investmentMade: idx === 0 && !rows.some(r => r.facilityId === fId && r.isDisbursement && r.balance > 0)
+            ? undefined
+            : undefined,
+        };
+    return buildSingleFacilitySchedule(
+      fId,
+      group.name,
+      group.rows,
+      isSingle ? metadata : { ...fMeta, rescheduledPrincipal: undefined, openingOutstandingPrincipal: undefined, investmentMade: undefined },
+      financialYearEnd,
+      selectedModelYears,
+      effectiveFmt,
+      options
+    );
+  });
+
+  const facilities: LoanFacilitySchedule[] = facilityResults.map(fr => fr.facility);
+  const allNormalizedRows: RepaymentInstallmentRow[] = facilityResults
+    .flatMap(fr => fr.normalizedRows)
+    .sort((a, b) => {
+      if (a.emiDateISO !== b.emiDateISO) return a.emiDateISO.localeCompare(b.emiDateISO);
+      if (a.isDisbursement && !b.isDisbursement) return -1;
+      if (!a.isDisbursement && b.isDisbursement) return 1;
+      return (a.facilityId || '').localeCompare(b.facilityId || '') || a.installmentNo - b.installmentNo;
+    });
+
+  // Consolidate annual summaries across all facilities
+  const selectedSet = new Set(selectedModelYears);
+  const consolidatedByYear = new Map<number, AnnualRepaymentSummary>();
+  if (facilities.length === 1) {
+    for (const s of facilities[0].annualSummaries) {
+      consolidatedByYear.set(s.financialYear, { ...s });
+    }
+  } else {
+    // Track each facility's end-of-year closing balance across every year covered by ANY facility
+    const allYearsSet = new Set<number>();
+    for (const fac of facilities) {
+      for (const s of fac.annualSummaries) allYearsSet.add(s.financialYear);
+    }
+    const sortedAllYears = Array.from(allYearsSet).sort((a, b) => a - b);
+
+    // Precompute each facility's carried closing balance at each sorted year
+    const facClosingAtYear = new Map<string, Map<number, number>>();
+    for (const fac of facilities) {
+      const fMap = new Map<number, number>();
+      const facSummMap = new Map(fac.annualSummaries.map(s => [s.financialYear, s]));
+      let runningFacClosing = fac.openingPrincipal;
+      const firstFacYr = fac.effectiveFinancialYear ?? fac.annualSummaries[0]?.financialYear ?? sortedAllYears[0];
+      for (const yr of sortedAllYears) {
+        const s = facSummMap.get(yr);
+        if (s) {
+          runningFacClosing = s.closingBalance;
+          fMap.set(yr, runningFacClosing);
+        } else if (yr < firstFacYr) {
+          fMap.set(yr, 0);
+        } else {
+          fMap.set(yr, runningFacClosing);
+        }
+      }
+      facClosingAtYear.set(fac.facilityId, fMap);
+    }
+
+    for (const yr of sortedAllYears) {
+      let installmentCount = 0;
+      let totalPrincipal = 0;
+      let totalProfit = 0;
+      let totalGestationPayment = 0;
+      let totalOverdueGestation = 0;
+      let totalOverdueProfit = 0;
+      let totalDebtService = 0;
+      let disbursementAmount = 0;
+      let closingBalance = 0;
+
+      for (const fac of facilities) {
+        const s = fac.annualSummaries.find(x => x.financialYear === yr);
+        if (s) {
+          installmentCount += s.installmentCount;
+          totalPrincipal = r2(totalPrincipal + s.totalPrincipal);
+          totalProfit = r2(totalProfit + s.totalProfit);
+          totalGestationPayment = r2(totalGestationPayment + (s.totalGestationPayment || 0));
+          totalOverdueGestation = r2(totalOverdueGestation + (s.totalOverdueGestation || 0));
+          totalOverdueProfit = r2(totalOverdueProfit + (s.totalOverdueProfit || 0));
+          totalDebtService = r2(totalDebtService + s.totalDebtService);
+          disbursementAmount = r2(disbursementAmount + s.disbursementAmount);
+        }
+        closingBalance = r2(closingBalance + (facClosingAtYear.get(fac.facilityId)?.get(yr) ?? 0));
+      }
+
+      consolidatedByYear.set(yr, {
+        financialYear: yr,
+        installmentCount,
+        totalPrincipal,
+        totalProfit,
+        totalGestationPayment,
+        totalOverdueGestation,
+        totalOverdueProfit,
+        totalDebtService,
+        disbursementAmount,
+        closingBalance,
+        isSelectedInModel: selectedSet.has(yr),
+      });
+    }
+  }
+
+  const annualSummaries = Array.from(consolidatedByYear.values()).sort((a, b) => a.financialYear - b.financialYear);
+  const includedRepRows = allNormalizedRows.filter(
+    r => !r.isDisbursement && (includePreEffective || !r.isPreEffectiveDate)
+  );
+  const preEffectiveDateRowsCount = allNormalizedRows.filter(r => !r.isDisbursement && r.isPreEffectiveDate).length;
+
+  const grandTotalPrincipal = r2(includedRepRows.reduce((s, r) => s + r.instPrincipal, 0));
+  const grandTotalProfit = r2(includedRepRows.reduce((s, r) => s + r.instProfit, 0));
+  const grandTotalGestationPayment = r2(includedRepRows.reduce((s, r) => s + r.gestationPayment, 0));
+  const grandTotalOverdueGestation = r2(includedRepRows.reduce((s, r) => s + r.overdueGestation, 0));
+  const grandTotalOverdueProfit = r2(includedRepRows.reduce((s, r) => s + r.overdueProfit, 0));
+  const grandTotalDebtService = r2(
+    grandTotalPrincipal +
+      grandTotalProfit +
+      grandTotalGestationPayment +
+      grandTotalOverdueGestation +
+      grandTotalOverdueProfit
+  );
+
+  const consolidatedOpeningPrincipal = r2(facilities.reduce((s, f) => s + f.openingPrincipal, 0));
+  const finalClosingBalance =
+    facilities.length === 1
+      ? facilities[0].closingBalance
+      : r2(facilities.reduce((s, f) => s + f.closingBalance, 0));
+
+  const balanceDiscrepancyCount = facilityResults.reduce((s, fr) => s + fr.balanceDiscrepancyCount, 0);
+  const rowTotalDiscrepancyCount = facilityResults.reduce((s, fr) => s + fr.rowTotalDiscrepancyCount, 0);
 
   const validationErrors: string[] = [];
   const validationWarnings: string[] = [];
 
-  if (repaymentOnlyRows.length === 0) {
+  if (allNormalizedRows.filter(r => !r.isDisbursement).length === 0) {
     validationErrors.push('No valid repayment installment rows containing EMI Date, Inst. Principal, and Inst. Profit were found.');
   }
 
-  const missingDateRows = repaymentOnlyRows.filter(r => !r.emiDateISO || !/^\d{4}-\d{2}-\d{2}$/.test(r.emiDateISO));
+  const missingDateRows = allNormalizedRows.filter(r => !r.isDisbursement && (!r.emiDateISO || !/^\d{4}-\d{2}-\d{2}$/.test(r.emiDateISO)));
   if (missingDateRows.length > 0) {
     validationErrors.push(`${missingDateRows.length} installment row(s) have missing or unreadable EMI Dates.`);
   }
 
-  // Verify stated schedule grand totals against extracted rows
+  if (preEffectiveDateRowsCount > 0 && !includePreEffective) {
+    const effIso = facilities[0]?.effectiveDateISO || metadata.effectiveDateISO || metadata.disbursementDate || '';
+    validationWarnings.push(
+      `${preEffectiveDateRowsCount} installment row(s) dated before the effective/disbursement date (${effIso}) were excluded from post-rescheduling summaries to prevent retrospective application.`
+    );
+  }
+
   if (metadata.statedTotalPrincipal !== undefined && metadata.statedTotalPrincipal > 0) {
     const diff = Math.abs(grandTotalPrincipal - metadata.statedTotalPrincipal);
     if (diff > 1.0) {
@@ -443,27 +851,27 @@ export function rebuildScheduleSummaries(
     }
   }
 
-  if (balanceDiscrepancyCount.count > 0) {
+  if (balanceDiscrepancyCount > 0) {
     validationWarnings.push(
-      `${balanceDiscrepancyCount.count} row(s) show running Balance variance against (Previous Balance - Inst. Principal). Click "Auto-Calculate Balances & Totals" to normalize.`
+      `${balanceDiscrepancyCount} row(s) show running Balance variance against (Previous Balance - Inst. Principal). Click "Auto-Calculate Balances & Totals" to normalize.`
     );
   }
-  if (rowTotalDiscrepancyCount.count > 0) {
+  if (rowTotalDiscrepancyCount > 0) {
     validationWarnings.push(
-      `${rowTotalDiscrepancyCount.count} row(s) show row Total variance against component sums. Click "Auto-Calculate Balances & Totals" to normalize.`
+      `${rowTotalDiscrepancyCount} row(s) show row Total variance against component sums. Click "Auto-Calculate Balances & Totals" to normalize.`
     );
   }
 
-  if (metadata.investmentMade && metadata.investmentMade > 0) {
-    const loanDiff = Math.abs(grandTotalPrincipal - metadata.investmentMade);
-    if (loanDiff > 5 && repaymentOnlyRows.length > 0) {
+  const refPrincipal = metadata.rescheduledPrincipal ?? metadata.investmentMade ?? consolidatedOpeningPrincipal;
+  if (refPrincipal > 0 && includedRepRows.length > 0) {
+    const loanDiff = Math.abs(grandTotalPrincipal - refPrincipal);
+    if (loanDiff > 5) {
       validationWarnings.push(
-        `Total extracted Inst. Principal (${grandTotalPrincipal.toLocaleString(undefined, { maximumFractionDigits: 2 })}) differs from Investment Made (${metadata.investmentMade.toLocaleString(undefined, { maximumFractionDigits: 2 })}) — schedule may represent a partial or restructured schedule.`
+        `Total extracted Inst. Principal (${grandTotalPrincipal.toLocaleString(undefined, { maximumFractionDigits: 2 })}) differs from Rescheduled / Investment Principal (${refPrincipal.toLocaleString(undefined, { maximumFractionDigits: 2 })}) — verify remaining closing balance or partial horizon.`
       );
     }
   }
 
-  // Check if any schedule years are not yet in user's selected financial years
   const missingModelYears = annualSummaries.filter(s => !selectedSet.has(s.financialYear)).map(s => s.financialYear);
   if (missingModelYears.length > 0) {
     validationWarnings.push(
@@ -471,15 +879,38 @@ export function rebuildScheduleSummaries(
     );
   }
 
+  const consolidatedMissing = facilities.length === 1
+    ? facilities[0].missingOrAmbiguousFields
+    : facilities.flatMap(f =>
+        f.missingOrAmbiguousFields.map(issue => ({
+          ...issue,
+          label: `[${f.facilityName}] ${issue.label}`,
+        }))
+      );
+
+  const primaryMeta = facilities[0].metadata;
+
   return {
     metadata: {
       ...metadata,
-      investmentMade: metadata.investmentMade ?? openingPrincipal,
+      interval: normalizeRepaymentInterval(metadata.interval || primaryMeta.interval) || primaryMeta.interval,
+      originalLoanAmount: metadata.originalLoanAmount ?? primaryMeta.originalLoanAmount,
+      openingOutstandingPrincipal: metadata.openingOutstandingPrincipal ?? primaryMeta.openingOutstandingPrincipal,
+      rescheduledPrincipal:
+        metadata.rescheduledPrincipal ?? metadata.investmentMade ?? consolidatedOpeningPrincipal,
+      investmentMade:
+        metadata.investmentMade ?? metadata.rescheduledPrincipal ?? consolidatedOpeningPrincipal,
+      effectiveDate: metadata.effectiveDate ?? metadata.disbursementDate ?? primaryMeta.effectiveDate,
+      effectiveDateISO: metadata.effectiveDateISO ?? primaryMeta.effectiveDateISO,
+      disbursementDate: metadata.disbursementDate ?? metadata.effectiveDate ?? primaryMeta.disbursementDate,
+      firstInstallmentDate: metadata.firstInstallmentDate ?? primaryMeta.firstInstallmentDate,
+      expiryDate: metadata.expiryDate ?? primaryMeta.expiryDate,
+      numberOfInstallments: metadata.numberOfInstallments ?? includedRepRows.length,
       gestationPeriod: metadata.gestationPeriod ?? '0 Days',
       lastInstallmentMinimized: metadata.lastInstallmentMinimized ?? 'No',
       dateFormatDetected: effectiveFmt,
     },
-    rows: normalizedRows,
+    rows: allNormalizedRows,
     annualSummaries,
     grandTotalPrincipal,
     grandTotalProfit,
@@ -490,8 +921,65 @@ export function rebuildScheduleSummaries(
     closingBalance: finalClosingBalance,
     validationErrors,
     validationWarnings,
-    isValid: validationErrors.length === 0 && repaymentOnlyRows.length > 0,
+    isValid: validationErrors.length === 0 && allNormalizedRows.filter(r => !r.isDisbursement).length > 0,
+    facilities,
+    preEffectiveDateRowsCount,
+    includePreEffectiveRows: includePreEffective,
+    missingOrAmbiguousFields: consolidatedMissing,
   };
+}
+
+/**
+ * Applies user corrections for missing or ambiguous metadata fields (never fabricating)
+ * and re-evaluates effective dates, FY bucketing, and facility consolidations live.
+ */
+export function applyScheduleMetadataCorrections(
+  schedule: ParsedRepaymentSchedule,
+  corrections: LoanUserVerificationOverrides,
+  financialYearEnd: string,
+  selectedModelYears: number[]
+): ParsedRepaymentSchedule {
+  const nextMeta: RepaymentScheduleMetadata = {
+    ...schedule.metadata,
+    ...(corrections.disbursementDateRaw !== undefined
+      ? {
+          disbursementDate: corrections.disbursementDateRaw || undefined,
+          effectiveDate: corrections.disbursementDateRaw || undefined,
+          effectiveDateISO: corrections.disbursementDateRaw
+            ? parseScheduleDate(corrections.disbursementDateRaw, schedule.metadata.dateFormatDetected === 'MM/DD/YYYY' ? 'MM/DD/YYYY' : 'DD/MM/YYYY') || undefined
+            : undefined,
+        }
+      : {}),
+    ...(corrections.originalLoanAmount !== undefined ? { originalLoanAmount: corrections.originalLoanAmount } : {}),
+    ...(corrections.openingOutstandingPrincipal !== undefined
+      ? { openingOutstandingPrincipal: corrections.openingOutstandingPrincipal }
+      : {}),
+    ...(corrections.rescheduledPrincipal !== undefined
+      ? {
+          rescheduledPrincipal: corrections.rescheduledPrincipal,
+          investmentMade: corrections.rescheduledPrincipal,
+        }
+      : {}),
+    ...(corrections.firstInstallmentDateRaw !== undefined
+      ? { firstInstallmentDate: corrections.firstInstallmentDateRaw || undefined }
+      : {}),
+    ...(corrections.expiryDateRaw !== undefined ? { expiryDate: corrections.expiryDateRaw || undefined } : {}),
+    ...(corrections.interval !== undefined ? { interval: normalizeRepaymentInterval(corrections.interval) } : {}),
+  };
+
+  const includePre =
+    corrections.includePreEffectiveRows !== undefined
+      ? corrections.includePreEffectiveRows
+      : Boolean(schedule.includePreEffectiveRows);
+
+  return rebuildScheduleSummaries(
+    schedule.rows,
+    nextMeta,
+    financialYearEnd,
+    selectedModelYears,
+    undefined,
+    { includePreEffectiveRows: includePre }
+  );
 }
 
 /**
@@ -510,7 +998,11 @@ export function recalculateRepaymentSchedule(
     financialYearEnd,
     selectedModelYears,
     dateFormatOverride,
-    { recalculateRunningBalances: true, recalculateRowTotals: true }
+    {
+      recalculateRunningBalances: true,
+      recalculateRowTotals: true,
+      includePreEffectiveRows: Boolean(schedule.includePreEffectiveRows),
+    }
   );
   return {
     ...rebuilt,
@@ -679,6 +1171,42 @@ function matchColumnRole(headerText: string): ColumnRole | null {
   return null;
 }
 
+function extractFacilityHeaderMetadata(lineJoined: string) {
+  const out: Partial<RepaymentScheduleMetadata> = {};
+  const origM = lineJoined.match(/(?:original\s*loan\s*amount|sanctioned\s*(?:limit|amount)|existing\s*loan\s*amount)\s*:?\s*([\d,]+\.?\d*)/i);
+  if (origM) out.originalLoanAmount = parseScheduleNumber(origM[1]);
+  const openOutM = lineJoined.match(/(?:opening\s*outstanding\s*principal|opening\s*principal|opening\s*balance)\s*:?\s*([\d,]+\.?\d*)/i);
+  if (openOutM) out.openingOutstandingPrincipal = parseScheduleNumber(openOutM[1]);
+  const reschM = lineJoined.match(/(?:rescheduled\s*(?:principal|loan|amount)|investment\s*made)\s*:?\s*([\d,]+\.?\d*)/i);
+  if (reschM) {
+    const val = parseScheduleNumber(reschM[1]);
+    out.investmentMade = val;
+    if (/rescheduled/i.test(reschM[0])) out.rescheduledPrincipal = val;
+  }
+  const intM = lineJoined.match(/(?:installment\s*frequency|frequency|interval)\s*:?\s*([A-Za-z-]+)/i);
+  if (intM) out.interval = normalizeRepaymentInterval(intM[1]);
+  const numM = lineJoined.match(/number\s*of\s*installment(?:s)?\s*:?\s*(\d+)/i);
+  if (numM) out.numberOfInstallments = Number(numM[1]);
+  const gestM = lineJoined.match(/gestation\s*period\s*:?\s*([0-9]+\s*(?:days?|months?|years?)?)/i);
+  if (gestM) out.gestationPeriod = gestM[1].trim();
+  const disbM = lineJoined.match(/(?:rescheduling\s*(?:effective\s*)?date|effective\s*date|disbursement\s*date)\s*:?\s*(\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{4}-\d{2}-\d{2}|[0-9]{1,2}[-\s/][A-Za-z]{3,9}[-\s/,]+\d{2,4})/i);
+  if (disbM) {
+    if (/effective|reschedul/i.test(disbM[0])) out.effectiveDate = disbM[1].trim();
+    out.disbursementDate = disbM[1].trim();
+  }
+  const firstM = lineJoined.match(/(?:1st\s*installment\s*date|repayment\s*commencement\s*date|commencement\s*date)\s*:?\s*(\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{4}-\d{2}-\d{2}|[0-9]{1,2}[-\s/][A-Za-z]{3,9}[-\s/,]+\d{2,4})/i);
+  if (firstM) out.firstInstallmentDate = firstM[1].trim();
+  const expM = lineJoined.match(/(?:expiry\s*date|final\s*(?:repayment|maturity)\s*date|maturity\s*date)\s*:?\s*(\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{4}-\d{2}-\d{2}|[0-9]{1,2}[-\s/][A-Za-z]{3,9}[-\s/,]+\d{2,4})/i);
+  if (expM) out.expiryDate = expM[1].trim();
+  const minM = lineJoined.match(/last\s*installment\s*size\s*minimized\s*:?\s*(yes|no)/i);
+  if (minM) out.lastInstallmentMinimized = minM[1];
+  const facM = lineJoined.match(/(?:facility\s*(?:name|id)?|loan\s*account|term\s*loan)\s*(?:#|no\.?|:)?\s*([A-Za-z0-9\-\/\s]{2,40})/i);
+  if (facM && !/repayment|schedule|date|principal|profit/i.test(facM[1])) {
+    out.facilityName = facM[1].trim();
+  }
+  return out;
+}
+
 function parseRowsFromStringMatrix(
   matrix: string[][],
   metadataBase: Omit<RepaymentScheduleMetadata, 'dateFormatDetected' | 'uploadedAt'>,
@@ -688,23 +1216,6 @@ function parseRowsFromStringMatrix(
   let headerIdx = -1;
   let colMap: Partial<Record<ColumnRole, number>> = {};
 
-  for (let r = 0; r < Math.min(matrix.length, 40); r++) {
-    const row = matrix[r];
-    const candidateMap: Partial<Record<ColumnRole, number>> = {};
-    row.forEach((cell, cIdx) => {
-      const role = matchColumnRole(cell);
-      if (role && candidateMap[role] === undefined) {
-        candidateMap[role] = cIdx;
-      }
-    });
-    if (candidateMap.emiDate !== undefined && (candidateMap.instPrincipal !== undefined || candidateMap.instProfit !== undefined)) {
-      headerIdx = r;
-      colMap = candidateMap;
-      break;
-    }
-  }
-
-  // Fallback headerless CSV/paste: expect Date, Principal, Profit [, Balance, Total]
   const rawRowsToParse: {
     eventType: string;
     dateRaw: string;
@@ -716,78 +1227,141 @@ function parseRowsFromStringMatrix(
     balance: number;
     total: number;
     isDisbursement: boolean;
+    facilityId: string;
+    facilityName: string;
   }[] = [];
 
+  let metaOriginalLoan = metadataBase.originalLoanAmount;
+  let metaOpeningOutstanding = metadataBase.openingOutstandingPrincipal;
+  let metaRescheduledPrincipal = metadataBase.rescheduledPrincipal;
   let metaInvestment = metadataBase.investmentMade;
   let metaInterval = metadataBase.interval;
   let metaNumInst = metadataBase.numberOfInstallments;
   let metaGestationPeriod = metadataBase.gestationPeriod;
   let metaDisbDate = metadataBase.disbursementDate;
+  let metaEffectiveDate = metadataBase.effectiveDate;
   let metaFirstDate = metadataBase.firstInstallmentDate;
   let metaExpiryDate = metadataBase.expiryDate;
   let metaLastMin = metadataBase.lastInstallmentMinimized;
   let statedTotalPrincipal = metadataBase.statedTotalPrincipal;
   let statedTotalProfit = metadataBase.statedTotalProfit;
 
+  let facilityCounter = 1;
+  let currentFacilityId = metadataBase.facilityId || 'facility_1';
+  let currentFacilityName = metadataBase.facilityName || 'Facility 1';
+  let currentFacilityHasRows = false;
+
   for (let r = 0; r < matrix.length; r++) {
     const row = matrix[r];
     const joined = row.join(' ').trim();
     if (!joined) continue;
 
-    // Extract metadata before header
-    if (headerIdx === -1 || r < headerIdx) {
-      const invM = joined.match(/investment\s*made\s*:?\s*([\d,]+\.?\d*)/i);
-      if (invM) metaInvestment = parseScheduleNumber(invM[1]);
-      const intM = joined.match(/interval\s*:?\s*([A-Za-z]+)/i);
-      if (intM) metaInterval = intM[1];
-      const numM = joined.match(/number\s*of\s*installment\s*:?\s*(\d+)/i);
-      if (numM) metaNumInst = Number(numM[1]);
-      const gestM = joined.match(/gestation\s*period\s*:?\s*([0-9]+\s*(?:days?|months?|years?)?)/i);
-      if (gestM) metaGestationPeriod = gestM[1].trim();
-      const disbM = joined.match(/disbursement\s*date\s*:?\s*(\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{4}-\d{2}-\d{2})/i);
-      if (disbM) metaDisbDate = disbM[1];
-      const firstM = joined.match(/1st\s*installment\s*date\s*:?\s*(\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{4}-\d{2}-\d{2})/i);
-      if (firstM) metaFirstDate = firstM[1];
-      const expM = joined.match(/expiry\s*date\s*:?\s*(\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{4}-\d{2}-\d{2})/i);
-      if (expM) metaExpiryDate = expM[1];
-      const minM = joined.match(/last\s*installment\s*size\s*minimized\s*:?\s*(yes|no)/i);
-      if (minM) metaLastMin = minM[1];
-      if (headerIdx !== -1) continue;
-    }
-
-    // Skip repeated headers on multi-page exports
-    if (r !== headerIdx && row.some(c => matchColumnRole(c) === 'instPrincipal') && row.some(c => matchColumnRole(c) === 'instProfit')) {
+    // Detect explicit Facility section delimiter (e.g., "Facility 2: Machinery Loan" or "Term Loan - II")
+    const explicitFacilityBanner = joined.match(/^\s*(?:facility\s*(?:#|\d+|no\.?)?\s*[:\-–]\s*.+|term\s*loan\s*(?:ii|iii|iv|\d+|[:\-–]).+|loan\s*account\s*(?:#|no\.?)?\s*[:\-–]\s*.+)\s*$/i);
+    if (explicitFacilityBanner && currentFacilityHasRows) {
+      facilityCounter += 1;
+      currentFacilityId = `facility_${facilityCounter}`;
+      currentFacilityName = joined.replace(/\s+/g, ' ').trim();
+      currentFacilityHasRows = false;
+      headerIdx = -1;
       continue;
     }
+
+    // Check if row is a table header row
+    const candidateMap: Partial<Record<ColumnRole, number>> = {};
+    row.forEach((cell, cIdx) => {
+      const role = matchColumnRole(cell);
+      if (role && candidateMap[role] === undefined) {
+        candidateMap[role] = cIdx;
+      }
+    });
+    if (
+      candidateMap.emiDate !== undefined &&
+      (candidateMap.instPrincipal !== undefined || candidateMap.instProfit !== undefined)
+    ) {
+      // If we encounter a brand-new header after a Total footer and explicit facility context, or keep same page header
+      if (headerIdx === -1) {
+        headerIdx = r;
+        colMap = candidateMap;
+      } else {
+        colMap = candidateMap;
+      }
+      continue;
+    }
+
+    // Extract metadata lines (accumulate monetary principals across distinct facility sections)
+    const parsedMeta = extractFacilityHeaderMetadata(joined);
+    if (parsedMeta.originalLoanAmount !== undefined) {
+      metaOriginalLoan = facilityCounter > 1 && !currentFacilityHasRows
+        ? (metaOriginalLoan ?? 0) + parsedMeta.originalLoanAmount
+        : (metaOriginalLoan ?? parsedMeta.originalLoanAmount);
+    }
+    if (parsedMeta.openingOutstandingPrincipal !== undefined) {
+      metaOpeningOutstanding = facilityCounter > 1 && !currentFacilityHasRows
+        ? (metaOpeningOutstanding ?? 0) + parsedMeta.openingOutstandingPrincipal
+        : (metaOpeningOutstanding ?? parsedMeta.openingOutstandingPrincipal);
+    }
+    if (parsedMeta.rescheduledPrincipal !== undefined) {
+      metaRescheduledPrincipal = facilityCounter > 1 && !currentFacilityHasRows
+        ? (metaRescheduledPrincipal ?? 0) + parsedMeta.rescheduledPrincipal
+        : (metaRescheduledPrincipal ?? parsedMeta.rescheduledPrincipal);
+    }
+    if (parsedMeta.investmentMade !== undefined) {
+      metaInvestment = facilityCounter > 1 && !currentFacilityHasRows
+        ? (metaInvestment ?? 0) + parsedMeta.investmentMade
+        : (metaInvestment ?? parsedMeta.investmentMade);
+    }
+    if (parsedMeta.interval && !metaInterval) metaInterval = parsedMeta.interval;
+    if (parsedMeta.numberOfInstallments !== undefined && metaNumInst === undefined) {
+      metaNumInst = parsedMeta.numberOfInstallments;
+    }
+    if (parsedMeta.gestationPeriod && !metaGestationPeriod) metaGestationPeriod = parsedMeta.gestationPeriod;
+    if (parsedMeta.disbursementDate && !metaDisbDate) metaDisbDate = parsedMeta.disbursementDate;
+    if (parsedMeta.effectiveDate && !metaEffectiveDate) metaEffectiveDate = parsedMeta.effectiveDate;
+    if (parsedMeta.firstInstallmentDate && !metaFirstDate) metaFirstDate = parsedMeta.firstInstallmentDate;
+    if (parsedMeta.expiryDate && !metaExpiryDate) metaExpiryDate = parsedMeta.expiryDate;
+    if (parsedMeta.lastInstallmentMinimized && !metaLastMin) metaLastMin = parsedMeta.lastInstallmentMinimized;
+    if (parsedMeta.facilityName && !currentFacilityHasRows && currentFacilityName === 'Facility 1') {
+      currentFacilityName = parsedMeta.facilityName;
+    }
+
+    if (headerIdx !== -1 && r < headerIdx) continue;
 
     // Check Total footer row
     if (/^\s*total\s*:?\s*$/i.test(row[0] || '') || /\btotal\s*:/i.test(joined)) {
       if (colMap.instPrincipal !== undefined && row[colMap.instPrincipal]) {
         const val = parseScheduleNumber(row[colMap.instPrincipal]);
-        if (val > 0) statedTotalPrincipal = val;
+        if (val > 0) statedTotalPrincipal = (statedTotalPrincipal || 0) + (facilityCounter > 1 ? 0 : val);
       }
       if (colMap.instProfit !== undefined && row[colMap.instProfit]) {
         const val = parseScheduleNumber(row[colMap.instProfit]);
-        if (val > 0) statedTotalProfit = val;
+        if (val > 0) statedTotalProfit = (statedTotalProfit || 0) + (facilityCounter > 1 ? 0 : val);
       }
       continue;
     }
 
     if (headerIdx !== -1 && r > headerIdx) {
-      const eventType = colMap.eventType !== undefined ? (row[colMap.eventType] || '').trim() : `Repayment ${rawRowsToParse.length + 1}`;
+      const eventType =
+        colMap.eventType !== undefined ? (row[colMap.eventType] || '').trim() : `Repayment ${rawRowsToParse.length + 1}`;
       const dateRaw = colMap.emiDate !== undefined ? (row[colMap.emiDate] || '').trim() : '';
-      const isDisb = /disburs/i.test(eventType);
+      const isDisb = /disburs|effective/i.test(eventType);
       const instPrincipal = colMap.instPrincipal !== undefined ? parseScheduleNumber(row[colMap.instPrincipal]) : 0;
       const instProfit = colMap.instProfit !== undefined ? parseScheduleNumber(row[colMap.instProfit]) : 0;
-      const gestationPayment = colMap.gestationPayment !== undefined ? parseScheduleNumber(row[colMap.gestationPayment]) : 0;
-      const overdueGestation = colMap.overdueGestation !== undefined ? parseScheduleNumber(row[colMap.overdueGestation]) : 0;
+      const gestationPayment =
+        colMap.gestationPayment !== undefined ? parseScheduleNumber(row[colMap.gestationPayment]) : 0;
+      const overdueGestation =
+        colMap.overdueGestation !== undefined ? parseScheduleNumber(row[colMap.overdueGestation]) : 0;
       const overdueProfit = colMap.overdueProfit !== undefined ? parseScheduleNumber(row[colMap.overdueProfit]) : 0;
       const balance = colMap.balance !== undefined ? parseScheduleNumber(row[colMap.balance]) : 0;
-      const total = colMap.total !== undefined ? parseScheduleNumber(row[colMap.total]) : r2(instPrincipal + instProfit + gestationPayment);
+      const total =
+        colMap.total !== undefined
+          ? parseScheduleNumber(row[colMap.total])
+          : r2(instPrincipal + instProfit + gestationPayment);
 
       if (!dateRaw && instPrincipal === 0 && instProfit === 0) continue;
       if (!isDisb && instPrincipal === 0 && instProfit === 0 && balance === 0) continue;
 
+      currentFacilityHasRows = true;
       rawRowsToParse.push({
         eventType: eventType || `Repayment ${rawRowsToParse.length + 1}`,
         dateRaw,
@@ -799,18 +1373,24 @@ function parseRowsFromStringMatrix(
         balance,
         total,
         isDisbursement: isDisb,
+        facilityId: currentFacilityId,
+        facilityName: currentFacilityName,
       });
     } else if (headerIdx === -1) {
-      // Headerless heuristic fallback: scan cells for a date + numeric columns
-      const dateCellIdx = row.findIndex(c => /^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}$/.test(c.trim()) || /^\d{1,2}[-\s/][A-Za-z]{3,9}[-\s/]\d{2,4}$/.test(c.trim()));
+      const dateCellIdx = row.findIndex(
+        c =>
+          /^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}$/.test(c.trim()) ||
+          /^\d{1,2}[-\s/][A-Za-z]{3,9}[-\s/]\d{2,4}$/.test(c.trim())
+      );
       if (dateCellIdx !== -1) {
         const numsAfter = row.slice(dateCellIdx + 1).map(c => parseScheduleNumber(c));
         const eventType = dateCellIdx > 0 ? row[0].trim() : `Repayment ${rawRowsToParse.length + 1}`;
-        const isDisb = /disburs/i.test(eventType);
-        const instPrincipal = isDisb ? 0 : (numsAfter[0] ?? 0);
-        const instProfit = isDisb ? 0 : (numsAfter[1] ?? 0);
-        const balance = numsAfter.length >= 6 ? numsAfter[numsAfter.length - 2] : (numsAfter[2] ?? 0);
+        const isDisb = /disburs|effective/i.test(eventType);
+        const instPrincipal = isDisb ? 0 : numsAfter[0] ?? 0;
+        const instProfit = isDisb ? 0 : numsAfter[1] ?? 0;
+        const balance = numsAfter.length >= 6 ? numsAfter[numsAfter.length - 2] : numsAfter[2] ?? 0;
         const total = numsAfter.length >= 3 ? numsAfter[numsAfter.length - 1] : r2(instPrincipal + instProfit);
+        currentFacilityHasRows = true;
         rawRowsToParse.push({
           eventType,
           dateRaw: row[dateCellIdx].trim(),
@@ -822,6 +1402,8 @@ function parseRowsFromStringMatrix(
           balance,
           total,
           isDisbursement: isDisb,
+          facilityId: currentFacilityId,
+          facilityName: currentFacilityName,
         });
       }
     }
@@ -853,6 +1435,8 @@ function parseRowsFromStringMatrix(
         balance: r.balance,
         totalInstallment: r.total,
         isDisbursement: r.isDisbursement,
+        facilityId: r.facilityId,
+        facilityName: r.facilityName,
       };
     })
     .filter((x): x is NonNullable<typeof x> => x !== null);
@@ -861,16 +1445,20 @@ function parseRowsFromStringMatrix(
     rows,
     {
       ...metadataBase,
+      originalLoanAmount: metaOriginalLoan,
+      openingOutstandingPrincipal: metaOpeningOutstanding,
+      rescheduledPrincipal: metaRescheduledPrincipal,
       investmentMade: metaInvestment,
       interval: metaInterval,
       numberOfInstallments: metaNumInst,
       gestationPeriod: metaGestationPeriod,
       disbursementDate: metaDisbDate,
+      effectiveDate: metaEffectiveDate ?? metaDisbDate,
       firstInstallmentDate: metaFirstDate,
       expiryDate: metaExpiryDate,
       lastInstallmentMinimized: metaLastMin,
-      statedTotalPrincipal,
-      statedTotalProfit,
+      statedTotalPrincipal: facilityCounter > 1 ? undefined : statedTotalPrincipal,
+      statedTotalProfit: facilityCounter > 1 ? undefined : statedTotalProfit,
       dateFormatDetected: detectedDateFmt,
       uploadedAt: new Date().toISOString(),
     },
@@ -897,11 +1485,15 @@ export async function parseRepaymentSchedulePDF(
 
   const allMatrixRows: string[][] = [];
   let headerColumnRanges: { role: ColumnRole; xMin: number; xMax: number; xCenter: number }[] = [];
+  let metaOriginalLoan: number | undefined;
+  let metaOpeningOutstanding: number | undefined;
+  let metaRescheduledPrincipal: number | undefined;
   let metaInvestment: number | undefined;
   let metaInterval: string | undefined;
   let metaNumInst: number | undefined;
   let metaGestationPeriod: string | undefined;
   let metaDisbDate: string | undefined;
+  let metaEffectiveDate: string | undefined;
   let metaFirstDate: string | undefined;
   let metaExpiryDate: string | undefined;
   let metaLastMin: string | undefined;
@@ -927,7 +1519,6 @@ export async function parseRepaymentSchedulePDF(
 
     for (const bucket of rowBuckets) {
       bucket.nodes.sort((a, b) => a.x - b.x);
-      // Merge horizontally adjacent text tokens (<10pt gap) unless they align to distinct columns
       const mergedCells: GridCell[] = [];
       for (const cell of bucket.nodes) {
         const last = mergedCells[mergedCells.length - 1];
@@ -939,26 +1530,27 @@ export async function parseRepaymentSchedulePDF(
       }
 
       const lineJoined = mergedCells.map(c => c.text).join(' ');
-
-      // Parse metadata lines at top of PDF
-      const invM = lineJoined.match(/Investment\s*Made\s*:\s*([\d,]+\.?\d*)/i);
-      if (invM) metaInvestment = parseScheduleNumber(invM[1]);
-      const intM = lineJoined.match(/Interval\s*:\s*([A-Za-z]+)/i);
-      if (intM) metaInterval = intM[1];
-      const numM = lineJoined.match(/Number\s*of\s*Installment\s*:\s*(\d+)/i);
-      if (numM) metaNumInst = Number(numM[1]);
-      const gestM = lineJoined.match(/Gestation\s*Period\s*:\s*([0-9]+\s*(?:Days?|Months?|Years?)?)/i);
-      if (gestM) metaGestationPeriod = gestM[1].trim();
-      const disbM = lineJoined.match(/Disbursement\s*Date\s*:\s*(\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{4}-\d{2}-\d{2})/i);
-      if (disbM) metaDisbDate = disbM[1];
-      const firstM = lineJoined.match(/1st\s*Installment\s*Date\s*:\s*(\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{4}-\d{2}-\d{2})/i);
-      if (firstM) metaFirstDate = firstM[1];
-      const expM = lineJoined.match(/Expiry\s*Date\s*:\s*(\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{4}-\d{2}-\d{2})/i);
-      if (expM) metaExpiryDate = expM[1];
-      const minM = lineJoined.match(/Last\s*Installment\s*size\s*minimized\s*:\s*(Yes|No)/i);
-      if (minM) metaLastMin = minM[1];
+      const parsedMeta = extractFacilityHeaderMetadata(lineJoined);
+      if (parsedMeta.originalLoanAmount !== undefined) metaOriginalLoan = parsedMeta.originalLoanAmount;
+      if (parsedMeta.openingOutstandingPrincipal !== undefined) metaOpeningOutstanding = parsedMeta.openingOutstandingPrincipal;
+      if (parsedMeta.rescheduledPrincipal !== undefined) metaRescheduledPrincipal = parsedMeta.rescheduledPrincipal;
+      if (parsedMeta.investmentMade !== undefined) metaInvestment = parsedMeta.investmentMade;
+      if (parsedMeta.interval) metaInterval = parsedMeta.interval;
+      if (parsedMeta.numberOfInstallments !== undefined) metaNumInst = parsedMeta.numberOfInstallments;
+      if (parsedMeta.gestationPeriod) metaGestationPeriod = parsedMeta.gestationPeriod;
+      if (parsedMeta.disbursementDate) metaDisbDate = parsedMeta.disbursementDate;
+      if (parsedMeta.effectiveDate) metaEffectiveDate = parsedMeta.effectiveDate;
+      if (parsedMeta.firstInstallmentDate) metaFirstDate = parsedMeta.firstInstallmentDate;
+      if (parsedMeta.expiryDate) metaExpiryDate = parsedMeta.expiryDate;
+      if (parsedMeta.lastInstallmentMinimized) metaLastMin = parsedMeta.lastInstallmentMinimized;
       if (/Prepared\s*By\s*:/i.test(lineJoined)) {
         metaPreparedByNote = lineJoined.trim();
+      }
+
+      // Preserve explicit Facility banners in matrix for multi-facility PDF parsing
+      if (/^\s*(?:facility\s*(?:#|\d+|no\.?)?\s*[:\-–]\s*.+|term\s*loan\s*(?:ii|iii|iv|\d+|[:\-–]).+|loan\s*account\s*(?:#|no\.?)?\s*[:\-–]\s*.+)\s*$/i.test(lineJoined)) {
+        allMatrixRows.push([lineJoined.trim()]);
+        continue;
       }
 
       // Check if this row is a table header row
@@ -987,7 +1579,6 @@ export async function parseRepaymentSchedulePDF(
       }
 
       if (headerColumnRanges.length > 0) {
-        // Assign every node by nearest column X-range so empty columns never shift data left!
         const rowArr = new Array<string>(headerColumnRanges.length).fill('');
         for (const rawNode of bucket.nodes) {
           let bestColIdx = 0;
@@ -1037,11 +1628,15 @@ export async function parseRepaymentSchedulePDF(
     {
       sourceFileName: file.name,
       parserMethod: 'pdf-text',
+      originalLoanAmount: metaOriginalLoan,
+      openingOutstandingPrincipal: metaOpeningOutstanding,
+      rescheduledPrincipal: metaRescheduledPrincipal,
       investmentMade: metaInvestment,
       interval: metaInterval,
       numberOfInstallments: metaNumInst,
       gestationPeriod: metaGestationPeriod,
       disbursementDate: metaDisbDate,
+      effectiveDate: metaEffectiveDate ?? metaDisbDate,
       firstInstallmentDate: metaFirstDate,
       expiryDate: metaExpiryDate,
       lastInstallmentMinimized: metaLastMin,
@@ -1054,7 +1649,7 @@ export async function parseRepaymentSchedulePDF(
   );
 }
 
-// ---------------- EXCEL & CSV EXTRACTION ---------------- //
+// ---------------- EXCEL & CSV EXTRACTION (MULTI-SHEET & MULTI-FACILITY SAFE) ---------------- //
 
 export async function parseRepaymentScheduleSpreadsheet(
   file: File,
@@ -1063,24 +1658,96 @@ export async function parseRepaymentScheduleSpreadsheet(
 ): Promise<ParsedRepaymentSchedule> {
   const buf = await file.arrayBuffer();
   const wb = XLSX.read(buf, { cellDates: true });
-  const firstSheet = wb.Sheets[wb.SheetNames[0]];
-  const rawMatrix = XLSX.utils.sheet_to_json<unknown[]>(firstSheet, { header: 1, raw: true });
-
-  const stringMatrix: string[][] = rawMatrix.map(row =>
-    (row || []).map(cell => {
-      if (cell instanceof Date && !isNaN(cell.getTime())) {
-        return toISO(cell.getFullYear(), cell.getMonth() + 1, cell.getDate());
-      }
-      return String(cell ?? '').trim();
-    })
-  );
-
   const isCsv = file.name.toLowerCase().endsWith('.csv');
-  return parseRowsFromStringMatrix(
-    stringMatrix,
+
+  const sheetParsedList: ParsedRepaymentSchedule[] = [];
+  for (let sIdx = 0; sIdx < wb.SheetNames.length; sIdx++) {
+    const sName = wb.SheetNames[sIdx];
+    const sheet = wb.Sheets[sName];
+    const rawMatrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: true });
+    const stringMatrix: string[][] = rawMatrix.map(row =>
+      (row || []).map(cell => {
+        if (cell instanceof Date && !isNaN(cell.getTime())) {
+          return toISO(cell.getFullYear(), cell.getMonth() + 1, cell.getDate());
+        }
+        return String(cell ?? '').trim();
+      })
+    );
+
+    const parsedSheet = parseRowsFromStringMatrix(
+      stringMatrix,
+      {
+        sourceFileName: file.name,
+        parserMethod: isCsv ? 'csv' : 'excel',
+        facilityId: `sheet_${sIdx + 1}`,
+        facilityName: wb.SheetNames.length > 1 ? sName : undefined,
+      },
+      financialYearEnd,
+      selectedModelYears
+    );
+    if (parsedSheet.rows.some(r => !r.isDisbursement)) {
+      sheetParsedList.push(parsedSheet);
+    }
+  }
+
+  if (sheetParsedList.length === 0) {
+    // Fallback parse of first sheet to surface consistent validation errors
+    const firstSheet = wb.Sheets[wb.SheetNames[0]];
+    const rawMatrix = XLSX.utils.sheet_to_json<unknown[]>(firstSheet, { header: 1, raw: true });
+    const stringMatrix: string[][] = rawMatrix.map(row =>
+      (row || []).map(cell => (cell instanceof Date && !isNaN(cell.getTime()) ? toISO(cell.getFullYear(), cell.getMonth() + 1, cell.getDate()) : String(cell ?? '').trim()))
+    );
+    return parseRowsFromStringMatrix(
+      stringMatrix,
+      {
+        sourceFileName: file.name,
+        parserMethod: isCsv ? 'csv' : 'excel',
+      },
+      financialYearEnd,
+      selectedModelYears
+    );
+  }
+
+  if (sheetParsedList.length === 1) {
+    return sheetParsedList[0];
+  }
+
+  // Multi-sheet Excel workbook: each valid sheet represents a separate facility, consolidated cleanly
+  const combinedRows: RepaymentInstallmentRow[] = [];
+  sheetParsedList.forEach((sp, sIdx) => {
+    const fId = sp.metadata.facilityId || `facility_${sIdx + 1}`;
+    const fName = sp.metadata.facilityName || wb.SheetNames[sIdx] || `Facility ${sIdx + 1}`;
+    sp.rows.forEach((r, rIdx) => {
+      combinedRows.push({
+        ...r,
+        id: `${fId}_inst_${rIdx + 1}`,
+        facilityId: r.facilityId && sp.facilities && sp.facilities.length > 1 ? `${fId}_${r.facilityId}` : fId,
+        facilityName: r.facilityName && sp.facilities && sp.facilities.length > 1 ? `${fName} - ${r.facilityName}` : fName,
+      });
+    });
+  });
+
+  const sumDefined = (vals: (number | undefined)[]) => {
+    const valid = vals.filter((v): v is number => v !== undefined && v > 0);
+    return valid.length > 0 ? r2(valid.reduce((a, b) => a + b, 0)) : undefined;
+  };
+
+  return rebuildScheduleSummaries(
+    combinedRows,
     {
       sourceFileName: file.name,
-      parserMethod: isCsv ? 'csv' : 'excel',
+      parserMethod: 'excel',
+      originalLoanAmount: sumDefined(sheetParsedList.map(s => s.metadata.originalLoanAmount)),
+      openingOutstandingPrincipal: sumDefined(sheetParsedList.map(s => s.metadata.openingOutstandingPrincipal)),
+      rescheduledPrincipal: sumDefined(sheetParsedList.map(s => s.metadata.rescheduledPrincipal ?? s.metadata.investmentMade)),
+      investmentMade: sumDefined(sheetParsedList.map(s => s.metadata.investmentMade)),
+      disbursementDate: sheetParsedList[0].metadata.disbursementDate,
+      effectiveDate: sheetParsedList[0].metadata.effectiveDate ?? sheetParsedList[0].metadata.disbursementDate,
+      firstInstallmentDate: sheetParsedList[0].metadata.firstInstallmentDate,
+      expiryDate: sheetParsedList[sheetParsedList.length - 1].metadata.expiryDate,
+      interval: sheetParsedList[0].metadata.interval,
+      dateFormatDetected: sheetParsedList[0].metadata.dateFormatDetected,
+      uploadedAt: new Date().toISOString(),
     },
     financialYearEnd,
     selectedModelYears

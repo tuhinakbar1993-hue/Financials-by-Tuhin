@@ -24,6 +24,8 @@ import {
   ParsedRepaymentSchedule,
   RepaymentInstallmentRow,
   RepaymentScheduleSnapshot,
+  LoanIntegrationReport,
+  LoanUserVerificationOverrides,
 } from '../types/financial';
 import { ImplementScheduleResult } from '../services/financialEngine';
 import {
@@ -57,6 +59,10 @@ interface RepaymentScheduleStudioProps {
   onRevertScheduleSnapshot: () => void;
   defaultInterestRatePct?: number;
   existingTotalDebtForRescheduling?: number;
+  loanIntegrationReport?: LoanIntegrationReport;
+  loanVerificationOverrides?: LoanUserVerificationOverrides;
+  onUpdateLoanVerificationOverrides?: (next: LoanUserVerificationOverrides) => void;
+  onApplyScheduleMetadataCorrections?: (corrections: LoanUserVerificationOverrides) => void;
 }
 
 function fmtAmt(val: number): string {
@@ -86,6 +92,10 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
   onRevertScheduleSnapshot,
   defaultInterestRatePct = 15.5,
   existingTotalDebtForRescheduling = 0,
+  loanIntegrationReport,
+  loanVerificationOverrides = {},
+  onUpdateLoanVerificationOverrides,
+  onApplyScheduleMetadataCorrections,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [isParsing, setIsParsing] = useState(false);
@@ -97,6 +107,18 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
   const [showInstallmentLedger, setShowInstallmentLedger] = useState(false);
   const [autoIncludeScheduleYears, setAutoIncludeScheduleYears] = useState(true);
   const [alignHistoricalScale, setAlignHistoricalScale] = useState(true);
+  const [selectedFacilityId, setSelectedFacilityId] = useState<string>('consolidated');
+  const [showRollForwardPanel, setShowRollForwardPanel] = useState<boolean>(true);
+  const [showChecklistPanel, setShowChecklistPanel] = useState<boolean>(false);
+  const [missingCorrectionsDraft, setMissingCorrectionsDraft] = useState<{
+    disbursementDateRaw?: string;
+    originalLoanAmount?: string;
+    openingOutstandingPrincipal?: string;
+    rescheduledPrincipal?: string;
+    firstInstallmentDateRaw?: string;
+    expiryDateRaw?: string;
+    interval?: string;
+  }>({});
 
   const [genPrincipal, setGenPrincipal] = useState('2430778.97');
   const [genRatePct, setGenRatePct] = useState(defaultInterestRatePct.toFixed(2));
@@ -261,6 +283,59 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
   const projDscrRows = debtServiceCoverage.filter(d => d.isProjected && d.totalDebtService > 0);
   const minHistDscr = histDscrRows.length > 0 ? Math.min(...histDscrRows.map(r => r.ebitdaDscr)) : null;
   const minProjDscr = projDscrRows.length > 0 ? Math.min(...projDscrRows.map(r => r.ebitdaDscr)) : null;
+
+  const facilities = parsedSchedule?.facilities || [];
+  const activeFacility =
+    facilities.length > 1 && selectedFacilityId !== 'consolidated'
+      ? facilities.find(f => f.facilityId === selectedFacilityId) || null
+      : null;
+
+  const displayedSummaries = activeFacility
+    ? activeFacility.annualSummaries
+    : parsedSchedule?.annualSummaries || [];
+  const displayedRows = activeFacility
+    ? activeFacility.rows
+    : parsedSchedule?.rows || [];
+  const displayedTotalPrincipal = activeFacility
+    ? activeFacility.grandTotalPrincipal
+    : parsedSchedule?.grandTotalPrincipal || 0;
+  const displayedTotalProfit = activeFacility
+    ? activeFacility.grandTotalProfit
+    : parsedSchedule?.grandTotalProfit || 0;
+  const displayedTotalDebtService = activeFacility
+    ? activeFacility.grandTotalDebtService
+    : parsedSchedule?.grandTotalDebtService || 0;
+  const displayedClosingBalance = activeFacility
+    ? activeFacility.closingBalance
+    : parsedSchedule?.closingBalance ?? 0;
+
+  const handleApplyDraftCorrections = () => {
+    if (!onApplyScheduleMetadataCorrections) return;
+    const patch: LoanUserVerificationOverrides = {};
+    if (missingCorrectionsDraft.disbursementDateRaw?.trim()) {
+      patch.disbursementDateRaw = missingCorrectionsDraft.disbursementDateRaw.trim();
+    }
+    if (missingCorrectionsDraft.originalLoanAmount !== undefined && missingCorrectionsDraft.originalLoanAmount !== '') {
+      patch.originalLoanAmount = Math.max(0, parseScheduleNumber(missingCorrectionsDraft.originalLoanAmount));
+    }
+    if (missingCorrectionsDraft.openingOutstandingPrincipal !== undefined && missingCorrectionsDraft.openingOutstandingPrincipal !== '') {
+      patch.openingOutstandingPrincipal = Math.max(0, parseScheduleNumber(missingCorrectionsDraft.openingOutstandingPrincipal));
+    }
+    if (missingCorrectionsDraft.rescheduledPrincipal !== undefined && missingCorrectionsDraft.rescheduledPrincipal !== '') {
+      patch.rescheduledPrincipal = Math.max(0, parseScheduleNumber(missingCorrectionsDraft.rescheduledPrincipal));
+    }
+    if (missingCorrectionsDraft.firstInstallmentDateRaw?.trim()) {
+      patch.firstInstallmentDateRaw = missingCorrectionsDraft.firstInstallmentDateRaw.trim();
+    }
+    if (missingCorrectionsDraft.expiryDateRaw?.trim()) {
+      patch.expiryDateRaw = missingCorrectionsDraft.expiryDateRaw.trim();
+    }
+    if (missingCorrectionsDraft.interval?.trim()) {
+      patch.interval = missingCorrectionsDraft.interval.trim();
+    }
+    onApplyScheduleMetadataCorrections(patch);
+    setMissingCorrectionsDraft({});
+  };
 
   return (
     <div className="bg-white/92 backdrop-blur-md border border-slate-200/90 rounded-2xl p-5 space-y-5 shadow-sm">
@@ -665,7 +740,7 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
                 </button>
                 <button
                   type="button"
-                  onClick={() => exportRepaymentScheduleExcel(companyProfile, parsedSchedule, debtServiceCoverage)}
+                  onClick={() => exportRepaymentScheduleExcel(companyProfile, parsedSchedule, debtServiceCoverage, undefined, loanIntegrationReport)}
                   className="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-emerald-600 hover:bg-emerald-500 text-white inline-flex items-center gap-1 transition-colors"
                 >
                   <Download className="w-3 h-3" />
@@ -673,7 +748,7 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
                 </button>
                 <button
                   type="button"
-                  onClick={() => void exportRepaymentScheduleWord(companyProfile, parsedSchedule, debtServiceCoverage)}
+                  onClick={() => void exportRepaymentScheduleWord(companyProfile, parsedSchedule, debtServiceCoverage, undefined, loanIntegrationReport)}
                   className="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-blue-600 hover:bg-blue-500 text-white inline-flex items-center gap-1 transition-colors"
                 >
                   <Download className="w-3 h-3" />
@@ -681,7 +756,7 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
                 </button>
                 <button
                   type="button"
-                  onClick={() => exportRepaymentSchedulePdf(companyProfile, parsedSchedule, debtServiceCoverage)}
+                  onClick={() => exportRepaymentSchedulePdf(companyProfile, parsedSchedule, debtServiceCoverage, undefined, loanIntegrationReport)}
                   className="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-rose-600 hover:bg-rose-500 text-white inline-flex items-center gap-1 transition-colors"
                 >
                   <Download className="w-3 h-3" />
@@ -690,49 +765,226 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-1.5 font-mono text-[11px]">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-x-6 gap-y-1.5 font-mono text-[11px]">
               <div className="flex justify-between border-b border-slate-200/70 py-0.5">
-                <span className="font-sans text-slate-600 font-semibold">Investment Made :</span>
-                <span className="font-bold text-slate-900">
-                  {companyProfile.reportingCurrency} {fmtAmt(parsedSchedule.metadata.investmentMade || parsedSchedule.grandTotalPrincipal)}
+                <span className="font-sans text-slate-600 font-semibold">Original Loan Amount :</span>
+                <span className="text-slate-900 font-semibold">
+                  {parsedSchedule.metadata.originalLoanAmount !== undefined
+                    ? `${companyProfile.reportingCurrency} ${fmtAmt(parsedSchedule.metadata.originalLoanAmount)}`
+                    : 'Not Stated'}
                 </span>
               </div>
               <div className="flex justify-between border-b border-slate-200/70 py-0.5">
-                <span className="font-sans text-slate-600 font-semibold">Disbursement Date :</span>
-                <span className="text-slate-900">{parsedSchedule.metadata.disbursementDate || parsedSchedule.rows[0]?.emiDateRaw || '-'}</span>
+                <span className="font-sans text-slate-600 font-semibold">Opening Outstanding Principal :</span>
+                <span className="text-slate-900 font-semibold">
+                  {parsedSchedule.metadata.openingOutstandingPrincipal !== undefined
+                    ? `${companyProfile.reportingCurrency} ${fmtAmt(parsedSchedule.metadata.openingOutstandingPrincipal)}`
+                    : 'Not Stated'}
+                </span>
               </div>
               <div className="flex justify-between border-b border-slate-200/70 py-0.5">
-                <span className="font-sans text-slate-600 font-semibold">Interval :</span>
+                <span className="font-sans text-slate-600 font-semibold">Rescheduled Principal / Inv. Made :</span>
+                <span className="font-bold text-slate-900">
+                  {companyProfile.reportingCurrency}{' '}
+                  {fmtAmt(parsedSchedule.metadata.rescheduledPrincipal ?? parsedSchedule.metadata.investmentMade ?? parsedSchedule.grandTotalPrincipal)}
+                </span>
+              </div>
+              <div className="flex justify-between border-b border-slate-200/70 py-0.5">
+                <span className="font-sans text-slate-600 font-semibold">Disbursement / Effective Date :</span>
+                <span className="text-slate-900">
+                  {parsedSchedule.metadata.effectiveDate || parsedSchedule.metadata.disbursementDate || 'Missing'}
+                  {loanIntegrationReport?.reconciliation.effectiveFinancialYear && (
+                    <span className="ml-1.5 text-[10px] font-sans font-bold text-sky-700">
+                      (FY {loanIntegrationReport.reconciliation.effectiveFinancialYear})
+                    </span>
+                  )}
+                </span>
+              </div>
+              <div className="flex justify-between border-b border-slate-200/70 py-0.5">
+                <span className="font-sans text-slate-600 font-semibold">Installment Frequency :</span>
                 <span className="text-slate-900">{parsedSchedule.metadata.interval || 'Monthly'}</span>
               </div>
               <div className="flex justify-between border-b border-slate-200/70 py-0.5">
-                <span className="font-sans text-slate-600 font-semibold">1st Installment Date :</span>
+                <span className="font-sans text-slate-600 font-semibold">Repayment Commencement :</span>
                 <span className="text-slate-900">
                   {parsedSchedule.metadata.firstInstallmentDate || parsedSchedule.rows.find(r => !r.isDisbursement)?.emiDateRaw || '-'}
                 </span>
               </div>
               <div className="flex justify-between border-b border-slate-200/70 py-0.5">
-                <span className="font-sans text-slate-600 font-semibold">Number of Installment :</span>
+                <span className="font-sans text-slate-600 font-semibold">Number of Installments :</span>
                 <span className="text-slate-900">
                   {parsedSchedule.metadata.numberOfInstallments ?? parsedSchedule.rows.filter(r => !r.isDisbursement).length}
                 </span>
               </div>
               <div className="flex justify-between border-b border-slate-200/70 py-0.5">
-                <span className="font-sans text-slate-600 font-semibold">Expiry Date :</span>
+                <span className="font-sans text-slate-600 font-semibold">Final Maturity / Expiry Date :</span>
                 <span className="text-slate-900">
                   {parsedSchedule.metadata.expiryDate || [...parsedSchedule.rows].reverse().find(r => !r.isDisbursement)?.emiDateRaw || '-'}
                 </span>
               </div>
-              <div className="flex justify-between py-0.5">
-                <span className="font-sans text-slate-600 font-semibold">Gestation Period :</span>
-                <span className="text-slate-900">{parsedSchedule.metadata.gestationPeriod || '0 Days'}</span>
-              </div>
-              <div className="flex justify-between py-0.5">
-                <span className="font-sans text-slate-600 font-semibold">Last Installment size minimized :</span>
-                <span className="text-slate-900">{parsedSchedule.metadata.lastInstallmentMinimized || 'No'}</span>
+              <div className="flex justify-between border-b border-slate-200/70 py-0.5">
+                <span className="font-sans text-slate-600 font-semibold">Total Scheduled Debt Service :</span>
+                <span className="font-bold text-slate-900">
+                  {companyProfile.reportingCurrency} {fmtAmt(parsedSchedule.grandTotalDebtService)}
+                </span>
               </div>
             </div>
+
+            {/* Pre-Effective Date Exclusion Control & Effective FY Timing Badge */}
+            {(parsedSchedule.preEffectiveDateRowsCount ?? 0) > 0 || loanIntegrationReport?.reconciliation.effectiveFinancialYear ? (
+              <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex flex-wrap items-center gap-2">
+                  {loanIntegrationReport?.reconciliation.effectiveFinancialYear && (
+                    <span className="px-2 py-0.5 rounded bg-sky-50 text-sky-900 border border-sky-200 font-semibold">
+                      Timing: {loanIntegrationReport.reconciliation.timingClassification.replace(/_/g, ' ').toUpperCase()} (FY {loanIntegrationReport.reconciliation.effectiveFinancialYear} · {companyProfile.financialYearEnd})
+                    </span>
+                  )}
+                  {(parsedSchedule.preEffectiveDateRowsCount ?? 0) > 0 && (
+                    <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-300 font-medium">
+                      {parsedSchedule.preEffectiveDateRowsCount} installment row(s) dated before Effective Date ({parsedSchedule.metadata.effectiveDateISO}) — {!parsedSchedule.includePreEffectiveRows ? 'Excluded' : 'Included'}
+                    </span>
+                  )}
+                </div>
+                {(parsedSchedule.preEffectiveDateRowsCount ?? 0) > 0 && onUpdateLoanVerificationOverrides && (
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(parsedSchedule.includePreEffectiveRows)}
+                      onChange={(e) =>
+                        onUpdateLoanVerificationOverrides({
+                          ...loanVerificationOverrides,
+                          includePreEffectiveRows: e.target.checked,
+                        })
+                      }
+                      className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                    />
+                    <span>Include pre-effective rows (not recommended)</span>
+                  </label>
+                )}
+              </div>
+            ) : null}
           </div>
+
+          {/* Missing or Ambiguous Fields Verification Prompt (Never Fabricates Data) */}
+          {(parsedSchedule.missingOrAmbiguousFields?.length ?? 0) > 0 && (
+            <div className="p-4 bg-amber-50/90 border border-amber-300 rounded-xl space-y-3 text-xs">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-bold text-amber-950">
+                    Missing or Ambiguous Schedule Information ({parsedSchedule.missingOrAmbiguousFields!.length} Field(s))
+                  </div>
+                  <p className="text-[11px] text-amber-900 mt-0.5">
+                    The software never fabricates missing dates or principal balances. Review and supply any missing items below:
+                  </p>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                {parsedSchedule.missingOrAmbiguousFields!.map(mf => (
+                  <div key={mf.key} className="bg-white border border-amber-200 rounded-lg p-2.5 space-y-1">
+                    <div className="font-semibold text-slate-900 text-[11px]">{mf.label}</div>
+                    <div className="text-[10px] text-amber-800">{mf.message}</div>
+                    {onApplyScheduleMetadataCorrections && mf.key !== 'principalSchedule' && (
+                      <input
+                        type={mf.key === 'originalLoanAmount' || mf.key === 'openingOutstandingPrincipal' || mf.key === 'investmentMade' ? 'number' : 'text'}
+                        placeholder={mf.suggestedFix || `Enter ${mf.label}`}
+                        value={
+                          mf.key === 'disbursementDate'
+                            ? missingCorrectionsDraft.disbursementDateRaw ?? ''
+                            : mf.key === 'originalLoanAmount'
+                            ? missingCorrectionsDraft.originalLoanAmount ?? ''
+                            : mf.key === 'openingOutstandingPrincipal'
+                            ? missingCorrectionsDraft.openingOutstandingPrincipal ?? ''
+                            : mf.key === 'investmentMade'
+                            ? missingCorrectionsDraft.rescheduledPrincipal ?? ''
+                            : mf.key === 'firstInstallmentDate'
+                            ? missingCorrectionsDraft.firstInstallmentDateRaw ?? ''
+                            : mf.key === 'expiryDate'
+                            ? missingCorrectionsDraft.expiryDateRaw ?? ''
+                            : mf.key === 'interval'
+                            ? missingCorrectionsDraft.interval ?? ''
+                            : ''
+                        }
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setMissingCorrectionsDraft(prev => ({
+                            ...prev,
+                            ...(mf.key === 'disbursementDate' ? { disbursementDateRaw: val } : {}),
+                            ...(mf.key === 'originalLoanAmount' ? { originalLoanAmount: val } : {}),
+                            ...(mf.key === 'openingOutstandingPrincipal' ? { openingOutstandingPrincipal: val } : {}),
+                            ...(mf.key === 'investmentMade' ? { rescheduledPrincipal: val } : {}),
+                            ...(mf.key === 'firstInstallmentDate' ? { firstInstallmentDateRaw: val } : {}),
+                            ...(mf.key === 'expiryDate' ? { expiryDateRaw: val } : {}),
+                            ...(mf.key === 'interval' ? { interval: val } : {}),
+                          }));
+                        }}
+                        className="w-full bg-slate-50 border border-slate-300 rounded px-2 py-1 text-[11px] font-mono text-slate-900"
+                      />
+                    )}
+                  </div>
+                ))}
+              </div>
+              {onApplyScheduleMetadataCorrections && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={handleApplyDraftCorrections}
+                    className="px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold text-xs transition-colors"
+                  >
+                    Apply Verified Schedule Corrections
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Multi-Facility Breakdown Tabs (When Schedule Contains >1 Loan Facility) */}
+          {facilities.length > 1 && (
+            <div className="p-3.5 bg-indigo-50/55 border border-indigo-200 rounded-xl space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-indigo-950">
+                  Multi-Facility Detection: {facilities.length} Separate Loan Facilities Consolidated
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedFacilityId('consolidated')}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
+                      selectedFacilityId === 'consolidated'
+                        ? 'bg-indigo-600 text-white border-indigo-600'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    Consolidated Total
+                  </button>
+                  {facilities.map(fac => (
+                    <button
+                      key={fac.facilityId}
+                      type="button"
+                      onClick={() => setSelectedFacilityId(fac.facilityId)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
+                        selectedFacilityId === fac.facilityId
+                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      {fac.facilityName}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2 font-mono text-[11px]">
+                {facilities.map(fac => (
+                  <div key={`card-${fac.facilityId}`} className="bg-white border border-indigo-200/80 rounded-lg p-2.5 flex flex-col gap-0.5">
+                    <div className="font-sans font-bold text-slate-900">{fac.facilityName}</div>
+                    <div className="text-slate-600">Opening / Rescheduled: <strong className="text-slate-900">{fmtAmt(fac.openingPrincipal)}</strong></div>
+                    <div className="text-rose-700">Principal: <strong>{fmtAmt(fac.grandTotalPrincipal)}</strong> · Profit: <strong className="text-amber-800">{fmtAmt(fac.grandTotalProfit)}</strong></div>
+                    <div className="text-slate-500 text-[10px]">Effective FY: {fac.effectiveFinancialYear ?? '-'} · Closing: {fmtAmt(fac.closingBalance)}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Validation Errors / Warnings */}
           {(parsedSchedule.validationErrors.length > 0 || parsedSchedule.validationWarnings.length > 0) && (
@@ -756,7 +1008,9 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xs">
             <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="text-xs font-bold text-slate-900">
-                Year-Wise Scheduled Aggregation (Exact Principal &amp; Finance Cost Mapping)
+                {activeFacility
+                  ? `${activeFacility.facilityName} — Annual Scheduled Aggregation`
+                  : 'Year-Wise Scheduled Aggregation (Exact Principal & Finance Cost Mapping)'}
               </div>
               <button
                 type="button"
@@ -766,7 +1020,7 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
                 {showInstallmentLedger ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                 {showInstallmentLedger
                   ? 'Hide 9-Column Uploaded Repayment Ledger'
-                  : `Inspect & Edit ${parsedSchedule.rows.length} Installment Rows (Exact Format)`}
+                  : `Inspect & Edit ${displayedRows.length} Installment Rows (Exact Format)`}
               </button>
             </div>
 
@@ -788,7 +1042,7 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200/80 tabular-nums">
-                  {parsedSchedule.annualSummaries.map(row => (
+                  {displayedSummaries.map(row => (
                     <tr key={row.financialYear} className="hover:bg-slate-50">
                       <td className="py-2 px-4 font-bold text-slate-900">FY {row.financialYear}</td>
                       <td className="py-2 px-3 text-right text-slate-700">{row.installmentCount}</td>
@@ -818,20 +1072,22 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
                     </tr>
                   ))}
                   <tr className="bg-emerald-50/75 font-bold text-emerald-800 border-t border-emerald-200">
-                    <td className="py-2.5 px-4 font-sans">TOTAL SCHEDULE AGGREGATE</td>
+                    <td className="py-2.5 px-4 font-sans">
+                      {activeFacility ? `${activeFacility.facilityName.toUpperCase()} TOTAL` : 'TOTAL SCHEDULE AGGREGATE'}
+                    </td>
                     <td className="py-2.5 px-3 text-right">
-                      {parsedSchedule.annualSummaries.reduce((s, a) => s + a.installmentCount, 0)}
+                      {displayedSummaries.reduce((s, a) => s + a.installmentCount, 0)}
                     </td>
                     <td className="py-2.5 px-3 text-right text-rose-700">
-                      {fmtAmt(parsedSchedule.grandTotalPrincipal)}
+                      {fmtAmt(displayedTotalPrincipal)}
                     </td>
                     <td className="py-2.5 px-3 text-right text-amber-800">
-                      {fmtAmt(parsedSchedule.grandTotalProfit)}
+                      {fmtAmt(displayedTotalProfit)}
                     </td>
                     <td className="py-2.5 px-3 text-right text-slate-900">
-                      {fmtAmt(parsedSchedule.grandTotalDebtService)}
+                      {fmtAmt(displayedTotalDebtService)}
                     </td>
-                    <td className="py-2.5 px-3 text-right">{fmtAmt(parsedSchedule.closingBalance ?? 0)}</td>
+                    <td className="py-2.5 px-3 text-right">{fmtAmt(displayedClosingBalance)}</td>
                     <td className="py-2.5 px-4 text-right font-sans text-[11px]">
                       100% Exact Preservation
                     </td>
@@ -846,7 +1102,7 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
             <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xs">
               <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="font-semibold text-slate-900">
-                  Repayment Schedule (Exact 9-Column Uploaded Format)
+                  Repayment Schedule (Exact 9-Column Uploaded Format{activeFacility ? ` · ${activeFacility.facilityName}` : ''})
                 </span>
                 <span className="text-[11px] text-slate-600">
                   Editing any installment auto-recalculates running Balance, row Total, and fiscal totals
@@ -868,8 +1124,17 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200/70 tabular-nums">
-                    {parsedSchedule.rows.map(r => (
-                      <tr key={r.id} className={r.isDisbursement ? 'bg-sky-50/70 text-sky-900' : 'hover:bg-slate-50'}>
+                    {displayedRows.map(r => (
+                      <tr
+                        key={r.id}
+                        className={
+                          r.isPreEffectiveDate && !parsedSchedule.includePreEffectiveRows
+                            ? 'bg-amber-50/40 text-slate-400 line-through'
+                            : r.isDisbursement
+                            ? 'bg-sky-50/70 text-sky-900'
+                            : 'hover:bg-slate-50'
+                        }
+                      >
                         <td className="py-1.5 px-3 font-sans text-slate-800 whitespace-nowrap">
                           {r.eventType}
                           <span className="ml-1.5 text-[9px] text-slate-400">FY{r.financialYear}</span>
@@ -1000,6 +1265,190 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
               Implement Repayment Schedule
             </button>
           </div>
+
+          {/* Rescheduling Date Balance Reconciliation, Continuous BS Roll-Forward & 16-Item Pre-Output Checklist */}
+          {loanIntegrationReport && (
+            <div className="space-y-4">
+              {/* Reconciliation Card */}
+              <div className={`p-4 rounded-xl border text-xs space-y-3 ${
+                loanIntegrationReport.reconciliation.hasDiscrepancy
+                  ? 'bg-amber-50/85 border-amber-300'
+                  : 'bg-slate-50/95 border-slate-200'
+              }`}>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-2">
+                  <div className="font-bold text-slate-900 flex items-center gap-2">
+                    <span>Rescheduling Date Balance Reconciliation</span>
+                    {loanIntegrationReport.reconciliation.hasDiscrepancy ? (
+                      <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px]">
+                        Discrepancy Detected — Manual Verification Required
+                      </span>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-300 text-[10px]">
+                        Reconciled (No Duplicate Borrowing)
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowRollForwardPanel(!showRollForwardPanel)}
+                      className="text-[11px] font-semibold text-sky-700 hover:text-sky-900"
+                    >
+                      {showRollForwardPanel ? 'Hide Loan Roll-Forward' : 'Show Loan Roll-Forward'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowChecklistPanel(!showChecklistPanel)}
+                      className="text-[11px] font-semibold text-emerald-700 hover:text-emerald-900"
+                    >
+                      {showChecklistPanel ? 'Hide 16-Item Checklist' : `16-Item Checklist (${loanIntegrationReport.checklist.filter(c => c.passed).length}/16 Passed)`}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 font-mono text-[11px]">
+                  <div className="bg-white border border-slate-200 rounded-lg p-2.5">
+                    <div className="font-sans text-[10px] text-slate-500">Historical Opening Loan</div>
+                    <div className="font-bold text-slate-900">{fmtAmt(loanIntegrationReport.reconciliation.openingPrincipalBeforeRescheduling)}</div>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded-lg p-2.5">
+                    <div className="font-sans text-[10px] text-slate-500">Calc. Pre-Resched. Balance</div>
+                    <div className="font-bold text-slate-900">{fmtAmt(loanIntegrationReport.reconciliation.calculatedOutstandingPrincipal)}</div>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded-lg p-2.5">
+                    <div className="font-sans text-[10px] text-slate-500">Schedule Rescheduled Principal</div>
+                    <div className="font-bold text-sky-800">{fmtAmt(loanIntegrationReport.reconciliation.scheduleRescheduledPrincipal)}</div>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded-lg p-2.5">
+                    <div className="font-sans text-[10px] text-slate-500">Reconciliation Difference</div>
+                    <div className={`font-bold ${Math.abs(loanIntegrationReport.reconciliation.difference) > 1 ? 'text-amber-800' : 'text-emerald-700'}`}>
+                      {fmtAmt(loanIntegrationReport.reconciliation.difference)}
+                    </div>
+                  </div>
+                  {onUpdateLoanVerificationOverrides && (
+                    <div className="bg-white border border-slate-200 rounded-lg p-2.5">
+                      <label className="font-sans text-[10px] text-slate-600 font-semibold block">Verified Opening Override</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        placeholder={String(loanIntegrationReport.reconciliation.scheduleRescheduledPrincipal)}
+                        value={loanVerificationOverrides.verifiedRescheduledPrincipalOverride ?? ''}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          onUpdateLoanVerificationOverrides({
+                            ...loanVerificationOverrides,
+                            verifiedRescheduledPrincipalOverride: raw === '' ? undefined : Math.max(0, Number(raw) || 0),
+                          });
+                        }}
+                        className="mt-1 w-full bg-slate-50 border border-slate-300 rounded px-1.5 py-0.5 text-[11px] font-mono text-slate-900"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {/* Final Zero-Balance Validation Banner */}
+                <div className={`p-2.5 rounded-lg border text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                  loanIntegrationReport.finalZeroBalance.isZeroBalanced
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-amber-50 border-amber-300 text-amber-950'
+                }`}>
+                  <div>
+                    <strong>Final Zero-Balance Validation ({loanIntegrationReport.finalZeroBalance.status}): </strong>
+                    Verified Principal {fmtAmt(loanIntegrationReport.finalZeroBalance.verifiedOpeningRescheduledPrincipal)} + Authorized Additions{' '}
+                    {fmtAmt(loanIntegrationReport.finalZeroBalance.authorizedPostEffectiveBorrowings)} - Cumulative Principal Repaid{' '}
+                    {fmtAmt(loanIntegrationReport.finalZeroBalance.cumulativeScheduledPrincipalRepaid)} = Final BS Closing{' '}
+                    <strong className="font-mono">{fmtAmt(loanIntegrationReport.finalZeroBalance.actualFinalProjectedClosingLoan)}</strong>
+                    {loanIntegrationReport.finalZeroBalance.discrepancyExplanation && (
+                      <span className="ml-1.5">({loanIntegrationReport.finalZeroBalance.discrepancyExplanation})</span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Continuous Long-Term Loan Roll-Forward Table */}
+              {showRollForwardPanel && loanIntegrationReport.rollForwardYears.length > 0 && (
+                <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xs">
+                  <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs">
+                    <span className="font-bold text-slate-900">
+                      Continuous Long-Term Loan Roll-Forward Ledger (Note 7.00 &amp; Balance Sheet Continuity)
+                    </span>
+                    <span className="text-[11px] text-slate-600 font-mono">
+                      Closing = Opening + Authorized Additions - Repayments
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-[11px] font-mono">
+                      <thead className="bg-slate-100 text-slate-700 border-b border-slate-200">
+                        <tr>
+                          <th className="py-2 px-3 text-left font-sans font-semibold">FY</th>
+                          <th className="py-2 px-3 text-right font-sans font-semibold">Opening Loan</th>
+                          <th className="py-2 px-3 text-right font-sans font-semibold">Additions</th>
+                          <th className="py-2 px-3 text-right font-sans font-semibold text-rose-700">Principal Repaid</th>
+                          <th className="py-2 px-3 text-right font-sans font-semibold">Closing Loan</th>
+                          <th className="py-2 px-3 text-right font-sans font-semibold">BS Closing</th>
+                          <th className="py-2 px-3 text-right font-sans font-semibold text-amber-800">Finance Cost</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200/70 tabular-nums">
+                        {loanIntegrationReport.rollForwardYears.map(rf => (
+                          <tr key={rf.year} className={rf.isReschedulingEffectiveYear ? 'bg-sky-50/55' : 'hover:bg-slate-50'}>
+                            <td className="py-1.5 px-3 font-bold text-slate-900 whitespace-nowrap">
+                              {rf.year} {rf.isProjected ? '(P)' : '(H)'}
+                              {rf.isReschedulingEffectiveYear && (
+                                <span className="ml-1 text-[9px] font-sans font-bold text-sky-700">· Eff.</span>
+                              )}
+                            </td>
+                            <td className="py-1.5 px-3 text-right">{fmtAmt(rf.openingLongTermLoan)}</td>
+                            <td className="py-1.5 px-3 text-right">{fmtAmt(rf.additionalBorrowings)}</td>
+                            <td className="py-1.5 px-3 text-right text-rose-700">{fmtAmt(rf.principalRepayment)}</td>
+                            <td className="py-1.5 px-3 text-right font-semibold">{fmtAmt(rf.closingLongTermLoan)}</td>
+                            <td className={`py-1.5 px-3 text-right font-bold ${
+                              Math.abs(rf.closingLongTermLoan - rf.statementClosingLongTermLoan) > 0.5 ? 'text-rose-700' : 'text-emerald-700'
+                            }`}>
+                              {fmtAmt(rf.statementClosingLongTermLoan)}
+                            </td>
+                            <td className="py-1.5 px-3 text-right text-amber-800">{fmtAmt(rf.financeCost)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* 16-Item Mandatory Pre-Output Validation Checklist */}
+              {showChecklistPanel && (
+                <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+                    <span className="font-bold text-slate-900">16-Item Mandatory Pre-Output Validation Checklist</span>
+                    <span className="text-[11px] font-mono text-slate-600">
+                      Pass: {loanIntegrationReport.checklist.filter(c => c.severity === 'pass').length} · Warning: {loanIntegrationReport.warningCount} · Fail: {loanIntegrationReport.failCount}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    {loanIntegrationReport.checklist.map(item => (
+                      <div
+                        key={item.code}
+                        className={`p-2 rounded-lg border text-[11px] flex items-start gap-2 ${
+                          item.severity === 'pass'
+                            ? 'bg-emerald-50/50 border-emerald-200 text-emerald-950'
+                            : item.severity === 'warning'
+                            ? 'bg-amber-50/70 border-amber-200 text-amber-950'
+                            : 'bg-rose-50/80 border-rose-300 text-rose-950'
+                        }`}
+                      >
+                        <span className="font-mono font-bold shrink-0">{item.code}</span>
+                        <div>
+                          <div className="font-semibold">{item.label}</div>
+                          <div className="text-[10px] opacity-85">{item.detail}</div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 

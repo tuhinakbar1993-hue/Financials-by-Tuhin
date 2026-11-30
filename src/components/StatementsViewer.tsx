@@ -42,6 +42,7 @@ import {
   DebtServiceCoverageYear,
   ParsedRepaymentSchedule,
   FinancialYearEndOption,
+  LoanIntegrationReport,
 } from '../types/financial';
 import {
   exportIncomeStatementExcel,
@@ -121,6 +122,7 @@ interface StatementsViewerProps {
   debtServiceCoverage?: DebtServiceCoverageYear[];
   isScheduleImplemented?: boolean;
   parsedSchedule?: ParsedRepaymentSchedule | null;
+  loanIntegrationReport?: LoanIntegrationReport;
   onJumpToRepaymentSchedule?: () => void;
   onChangeFinancialYearEnd?: (fyEnd: FinancialYearEndOption) => void;
 }
@@ -166,6 +168,7 @@ export const StatementsViewer: React.FC<StatementsViewerProps> = ({
   debtServiceCoverage = [],
   isScheduleImplemented = false,
   parsedSchedule = null,
+  loanIntegrationReport,
   onJumpToRepaymentSchedule,
   onChangeFinancialYearEnd,
 }) => {
@@ -371,7 +374,8 @@ export const StatementsViewer: React.FC<StatementsViewerProps> = ({
           undefined,
           isScheduleImplemented ? filteredDscr : undefined,
           exportSyncOptions,
-          parsedSchedule
+          parsedSchedule,
+          loanIntegrationReport
         );
         break;
     }
@@ -390,7 +394,8 @@ export const StatementsViewer: React.FC<StatementsViewerProps> = ({
         undefined,
         isScheduleImplemented ? filteredDscr : undefined,
         exportSyncOptions,
-        parsedSchedule
+        parsedSchedule,
+        loanIntegrationReport
       );
       return;
     }
@@ -415,7 +420,8 @@ export const StatementsViewer: React.FC<StatementsViewerProps> = ({
         undefined,
         isScheduleImplemented ? filteredDscr : undefined,
         exportSyncOptions,
-        parsedSchedule
+        parsedSchedule,
+        loanIntegrationReport
       );
       return;
     }
@@ -769,6 +775,22 @@ export const StatementsViewer: React.FC<StatementsViewerProps> = ({
                     {validationIssues.length} Audit Alert(s)
                   </span>
                 )}
+                {loanIntegrationReport?.hasSchedule && (
+                  <>
+                    {' · '}
+                    <span
+                      className={`font-semibold ${
+                        loanIntegrationReport.failCount > 0
+                          ? 'text-rose-700'
+                          : loanIntegrationReport.warningCount > 0
+                          ? 'text-amber-700'
+                          : 'text-emerald-700'
+                      }`}
+                    >
+                      Loan Checks {loanIntegrationReport.checklist.filter(c => c.passed).length}/16
+                    </span>
+                  </>
+                )}
               </span>
             </div>
             <p className="text-xs text-slate-600 mt-1">
@@ -1098,7 +1120,7 @@ export const StatementsViewer: React.FC<StatementsViewerProps> = ({
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => exportProjectedFinancialsExcel(companyProfile, projectedFormatData, exportSyncOptions, undefined, parsedSchedule, isScheduleImplemented ? debtServiceCoverage : undefined)}
+                onClick={() => exportProjectedFinancialsExcel(companyProfile, projectedFormatData, exportSyncOptions, undefined, parsedSchedule, isScheduleImplemented ? debtServiceCoverage : undefined, loanIntegrationReport)}
                 className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold flex items-center gap-1 shadow-xs transition-colors whitespace-nowrap shrink-0"
               >
                 <FileSpreadsheet className="w-3 h-3" />
@@ -1106,7 +1128,7 @@ export const StatementsViewer: React.FC<StatementsViewerProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => exportProjectedFinancialsWord(companyProfile, projectedFormatData, exportSyncOptions, undefined, parsedSchedule, isScheduleImplemented ? debtServiceCoverage : undefined)}
+                onClick={() => exportProjectedFinancialsWord(companyProfile, projectedFormatData, exportSyncOptions, undefined, parsedSchedule, isScheduleImplemented ? debtServiceCoverage : undefined, loanIntegrationReport)}
                 className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold flex items-center gap-1 shadow-xs transition-colors whitespace-nowrap shrink-0"
               >
                 <FileText className="w-3 h-3" />
@@ -1114,7 +1136,7 @@ export const StatementsViewer: React.FC<StatementsViewerProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => exportProjectedFinancialsPdf(companyProfile, projectedFormatData, exportSyncOptions, undefined, parsedSchedule, isScheduleImplemented ? debtServiceCoverage : undefined)}
+                onClick={() => exportProjectedFinancialsPdf(companyProfile, projectedFormatData, exportSyncOptions, undefined, parsedSchedule, isScheduleImplemented ? debtServiceCoverage : undefined, loanIntegrationReport)}
                 className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold flex items-center gap-1 shadow-xs transition-colors whitespace-nowrap shrink-0"
               >
                 <Download className="w-3 h-3" />
@@ -1194,6 +1216,7 @@ export const StatementsViewer: React.FC<StatementsViewerProps> = ({
           cellOverrides={cellOverrides}
           parsedSchedule={parsedSchedule}
           debtServiceCoverage={isScheduleImplemented ? debtServiceCoverage : []}
+          loanIntegrationReport={loanIntegrationReport}
         />
       )}
 

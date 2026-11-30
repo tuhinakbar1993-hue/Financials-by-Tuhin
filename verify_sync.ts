@@ -12,7 +12,7 @@ xlsxCjs.writeFile = ((wb: XlsxType.WorkBook, filename: string) => {
 
 const engine = await import('./src/services/financialEngine');
 const exportsMod = await import('./src/services/exportService');
-import type { StatementConfigItem, StatementCellOverrides, StatementLabelOverrides } from './src/types/financial';
+import type { StatementConfigItem, StatementCellOverrides, StatementLabelOverrides, YearDataInput } from './src/types/financial';
 
 function runPipeline(
   config: StatementConfigItem[],
@@ -1840,10 +1840,372 @@ const p2ProjFaLabels = xlsxCjs.utils.sheet_to_json<(string | number)[]>(p2ProjFa
 assert(p2ProjFaLabels.includes('P2 Zero Solar Array'), 'Projected Schedule-A Excel must list custom FA class');
 assert(p2ProjFaLabels.includes('Total'), 'Projected Schedule-A Excel must retain Total row');
 
+// ============================================================================
+// 12. COMPREHENSIVE DATE-WISE LOAN RECOGNITION, RESCHEDULING, MULTI-FACILITY, RECONCILIATION & 16-ITEM CHECKLIST
+// ============================================================================
+const parserMod = await import('./src/services/repaymentScheduleParser');
+
+// (A) Dynamic Financial Year Bounds & Date Classification (June 30 & December 31)
+assert.deepEqual(
+  engine.getFinancialYearBounds(2025, 'June 30'),
+  { fyStartDateISO: '2024-07-01', fyEndDateISO: '2025-06-30' }
+);
+assert.deepEqual(
+  engine.getFinancialYearBounds(2026, 'December 31'),
+  { fyStartDateISO: '2026-01-01', fyEndDateISO: '2026-12-31' }
+);
+assert.equal(engine.findFinancialYearForDate('2025-06-30', 'June 30'), 2025);
+assert.equal(engine.findFinancialYearForDate('2025-07-01', 'June 30'), 2026);
+assert.equal(engine.findFinancialYearForDate('2025-12-31', 'December 31'), 2025);
+assert.equal(engine.findFinancialYearForDate('2026-01-01', 'December 31'), 2026);
+
+// (B) Missing/Ambiguous Highlighting Without Fabrication + Inline User Correction
+const incompleteSchedText = [
+  'Event Type\tEMI Date\tInst. Principal\tInst. Profit\tTotal\tBalance',
+  'Installment\t15/09/2025\t100000\t25000\t125000\t400000',
+  'Installment\t15/05/2026\t400000\t20000\t420000\t0',
+].join('\n');
+const incompleteParsed = parserMod.parseRepaymentScheduleText(
+  incompleteSchedText,
+  'June 30',
+  [2023, 2024, 2025, 2026],
+  'Incomplete_Schedule.txt'
+);
+assert(
+  (incompleteParsed.missingOrAmbiguousFields?.length ?? 0) > 0 &&
+    incompleteParsed.missingOrAmbiguousFields!.some(f => f.key === 'disbursementDate'),
+  'Missing disbursementDate must be highlighted rather than fabricated'
+);
+assert.equal(incompleteParsed.metadata.disbursementDate, undefined, 'Missing disbursement date must remain undefined (never fabricated)');
+
+const correctedIncomplete = parserMod.applyScheduleMetadataCorrections(
+  incompleteParsed,
+  {
+    disbursementDateRaw: '01/07/2025',
+    rescheduledPrincipal: 500000,
+    openingOutstandingPrincipal: 500000,
+    originalLoanAmount: 650000,
+    interval: 'Half-Yearly',
+  },
+  'June 30',
+  [2023, 2024, 2025, 2026]
+);
+assert.equal(correctedIncomplete.metadata.effectiveDateISO, '2025-07-01');
+assert.equal(correctedIncomplete.metadata.rescheduledPrincipal, 500000);
+assert.equal(correctedIncomplete.metadata.interval, 'Half-Yearly');
+assert(
+  !(correctedIncomplete.missingOrAmbiguousFields || []).some(f => f.key === 'disbursementDate'),
+  'Manual correction must clear missing disbursementDate flag'
+);
+
+// (C) Pre-Effective Row Exclusion & Explicit User Include Toggle
+const preEffRows = [
+  { id: 'pe1', installmentNo: 1, eventType: 'Installment', emiDateRaw: '15/06/2025', emiDateISO: '2025-06-15', financialYear: 2025, instPrincipal: 50000, instProfit: 10000, gestationPayment: 0, overdueGestation: 0, overdueProfit: 0, balance: 500000, totalInstallment: 60000 },
+  { id: 'pe2', installmentNo: 2, eventType: 'Installment', emiDateRaw: '15/09/2025', emiDateISO: '2025-09-15', financialYear: 2026, instPrincipal: 250000, instProfit: 20000, gestationPayment: 0, overdueGestation: 0, overdueProfit: 0, balance: 250000, totalInstallment: 270000 },
+  { id: 'pe3', installmentNo: 3, eventType: 'Installment', emiDateRaw: '15/05/2026', emiDateISO: '2026-05-15', financialYear: 2026, instPrincipal: 250000, instProfit: 15000, gestationPayment: 0, overdueGestation: 0, overdueProfit: 0, balance: 0, totalInstallment: 265000 },
+];
+const preEffMeta = {
+  sourceFileName: 'pre_eff.csv',
+  parserMethod: 'csv' as const,
+  originalLoanAmount: 600000,
+  openingOutstandingPrincipal: 500000,
+  rescheduledPrincipal: 500000,
+  investmentMade: 500000,
+  disbursementDate: '01/08/2025',
+  effectiveDate: '01/08/2025',
+  effectiveDateISO: '2025-08-01',
+  firstInstallmentDate: '15/09/2025',
+  expiryDate: '15/05/2026',
+  interval: 'Quarterly',
+  dateFormatDetected: 'DD/MM/YYYY' as const,
+  uploadedAt: '2026-01-01T00:00:00.000Z',
+};
+const preExcluded = rebuildScheduleSummaries(preEffRows, preEffMeta, 'June 30', [2024, 2025, 2026]);
+assert.equal(preExcluded.preEffectiveDateRowsCount, 1, 'Pre-effective row before 2025-08-01 must be counted as excluded');
+assert.equal(preExcluded.grandTotalPrincipal, 500000, 'Excluded pre-effective row must NOT be aggregated into rescheduled totals');
+const preIncluded = parserMod.applyScheduleMetadataCorrections(preExcluded, { includePreEffectiveRows: true }, 'June 30', [2024, 2025, 2026]);
+assert.equal(preIncluded.grandTotalPrincipal, 550000, 'Explicit toggle must include pre-effective installment row when user enables it');
+
+// (D) Multi-Facility Schedule Extraction & Consolidation
+const multiFacilityText = [
+  'Facility: Term Loan I (Machinery)',
+  'Investment Made\t600000',
+  'Disbursement Date\t01/01/2026',
+  'First Installment Date\t01/07/2026',
+  'Expiry Date\t01/07/2027',
+  'Interval\tHalf-Yearly',
+  'Event Type\tEMI Date\tInst. Principal\tInst. Profit\tTotal\tBalance',
+  'Installment\t01/07/2026\t200000\t30000\t230000\t400000',
+  'Installment\t01/01/2027\t200000\t20000\t220000\t200000',
+  'Installment\t01/07/2027\t200000\t10000\t210000\t0',
+  'Facility: Term Loan II (Working Capital Rescheduling)',
+  'Investment Made\t400000',
+  'Disbursement Date\t01/01/2026',
+  'First Installment Date\t01/07/2026',
+  'Expiry Date\t01/07/2027',
+  'Interval\tHalf-Yearly',
+  'Event Type\tEMI Date\tInst. Principal\tInst. Profit\tTotal\tBalance',
+  'Installment\t01/07/2026\t150000\t20000\t170000\t250000',
+  'Installment\t01/01/2027\t150000\t15000\t165000\t100000',
+  'Installment\t01/07/2027\t100000\t5000\t105000\t0',
+].join('\n');
+const multiParsed = parserMod.parseRepaymentScheduleText(
+  multiFacilityText,
+  'December 31',
+  [2023, 2024, 2025, 2026, 2027],
+  'Multi_Facility.txt'
+);
+assert.equal(multiParsed.facilities?.length, 2, 'Parser must track 2 separate loan facilities independently');
+const facSumPrincipal = multiParsed.facilities!.reduce((s, f) => s + f.grandTotalPrincipal, 0);
+const facSumProfit = multiParsed.facilities!.reduce((s, f) => s + f.grandTotalProfit, 0);
+assert.equal(facSumPrincipal, 1000000);
+assert.equal(multiParsed.grandTotalPrincipal, facSumPrincipal, 'Consolidated principal must equal exact sum of separate facilities');
+assert.equal(multiParsed.grandTotalProfit, facSumProfit, 'Consolidated profit must equal exact sum of separate facilities');
+
+// (E) Mid-Year Effective Date Split (first_projected_fy), Subsequent Effective Date (subsequent_projected_fy), & Discrepancy Reconciliation
+const midYearHistStore: Record<number, YearDataInput> = {
+  2023: { ...engine.INITIAL_HISTORICAL_INPUTS[0], loanOpeningBalance: 2200000, actualAdditionalDisbursements: 0, actualPrincipalRepayments: 100000, longTermBorrowings: 2100000, hasCustomLongTermBorrowings: true },
+  2024: { ...engine.INITIAL_HISTORICAL_INPUTS[1], actualAdditionalDisbursements: 0, actualPrincipalRepayments: 50000, longTermBorrowings: 2050000, hasCustomLongTermBorrowings: true },
+  2025: { ...engine.INITIAL_HISTORICAL_INPUTS[2], actualAdditionalDisbursements: 0, actualPrincipalRepayments: 0, longTermBorrowings: 2050000, hasCustomLongTermBorrowings: true },
+};
+// Schedule has effective date 01/04/2026 (mid-year split inside FY 2026) and rescheduledPrincipal = 1,000,000 vs calculated historical closing = 2,050,000 -> reconciliation discrepancy = -1,050,000
+const midYearSplitSched = parserMod.applyScheduleMetadataCorrections(
+  multiParsed,
+  { disbursementDateRaw: '01/04/2026' },
+  'December 31',
+  [2023, 2024, 2025, 2026, 2027]
+);
+const midYearResult = engine.implementRepaymentScheduleIntoModel({
+  schedule: midYearSplitSched,
+  historicalYearsStore: midYearHistStore,
+  customProjectedOverrides: {
+    2026: {
+      ...engine.generateProjectedYears(midYearHistStore[2025], engine.DEFAULT_PROJECTION_ASSUMPTIONS)[0],
+      preEffectiveActualDisbursements: 0,
+      preEffectiveActualPrincipalRepayments: 50000,
+      preEffectiveFinanceCost: 25000,
+    },
+  },
+  assumptions: {
+    ...engine.DEFAULT_PROJECTION_ASSUMPTIONS,
+    selectedProjectedYears: [2026, 2027, 2028],
+    projectedYearsCount: 3,
+  },
+  financialYearEnd: 'December 31',
+  autoIncludeScheduleYears: true,
+  alignHistoricalScale: false,
+});
+const midAllInputs = [
+  ...midYearResult.assumptions.selectedHistoricalYears!.map(y => midYearResult.historicalYearsStore[y]),
+  ...midYearResult.assumptions.selectedProjectedYears!.map(y => midYearResult.customProjectedOverrides[y]),
+];
+const midProj2026 = midAllInputs.find(y => y.year === 2026)!;
+assert.equal(midProj2026.financingProceedsBorrowings, 0, 'First projected year rescheduling must have 0 fresh borrowing proceeds');
+assert.equal(midProj2026.repaymentOfBorrowings, 400000, '2026 mid-year split must combine pre-effective actual (50k) + scheduled (350k)');
+assert.equal(midProj2026.financeCost, 75000, '2026 mid-year split must combine pre-effective interest (25k) + scheduled profit (50k)');
+
+const midLoanReport = engine.computeComprehensiveLoanIntegration({
+  allYearsInputs: midAllInputs,
+  companyProfile: { ...engine.INITIAL_COMPANY_PROFILE, financialYearEnd: 'December 31' },
+  assumptions: midYearResult.assumptions,
+  parsedSchedule: midYearSplitSched,
+  isScheduleImplemented: true,
+});
+assert.equal(midLoanReport.reconciliation.timingClassification, 'first_projected_fy');
+assert.equal(midLoanReport.reconciliation.calculatedOutstandingPrincipal, 2000000);
+assert.equal(midLoanReport.reconciliation.scheduleRescheduledPrincipal, 1000000);
+assert.equal(midLoanReport.reconciliation.difference, -1000000);
+assert.equal(midLoanReport.reconciliation.hasDiscrepancy, true, 'Discrepancy between historical closing (net of pre-effective repayment) and schedule principal must be flagged without altering books automatically');
+
+// User override clears discrepancy cleanly
+const resolvedLoanReport = engine.computeComprehensiveLoanIntegration({
+  allYearsInputs: midAllInputs,
+  companyProfile: { ...engine.INITIAL_COMPANY_PROFILE, financialYearEnd: 'December 31' },
+  assumptions: midYearResult.assumptions,
+  parsedSchedule: multiParsed,
+  isScheduleImplemented: true,
+  verificationOverrides: { verifiedRescheduledPrincipalOverride: 1000000 },
+});
+assert.equal(resolvedLoanReport.reconciliation.hasDiscrepancy, false);
+assert.equal(resolvedLoanReport.reconciliation.userVerifiedOverride, true);
+
+// Subsequent Projected FY classification test (effective date in FY 2028)
+const futureSchedText = [
+  'Investment Made\t500000',
+  'Disbursement Date\t01/04/2028',
+  'First Installment Date\t01/07/2028',
+  'Expiry Date\t01/10/2028',
+  'Interval\tQuarterly',
+  'Event Type\tEMI Date\tInst. Principal\tInst. Profit\tTotal\tBalance',
+  'Installment\t01/07/2028\t250000\t15000\t265000\t250000',
+  'Installment\t01/10/2028\t250000\t10000\t260000\t0',
+].join('\n');
+const futureSched = parserMod.parseRepaymentScheduleText(futureSchedText, 'December 31', [2023, 2024, 2025, 2026, 2027, 2028], 'Future.txt');
+const futureRes = engine.implementRepaymentScheduleIntoModel({
+  schedule: futureSched,
+  historicalYearsStore: Object.fromEntries(engine.INITIAL_HISTORICAL_INPUTS.map(h => [h.year, h])),
+  customProjectedOverrides: {},
+  assumptions: { ...engine.DEFAULT_PROJECTION_ASSUMPTIONS, selectedProjectedYears: [2026, 2027, 2028], projectedYearsCount: 3 },
+  financialYearEnd: 'December 31',
+  autoIncludeScheduleYears: true,
+  alignHistoricalScale: false,
+});
+const futureOrdered = [
+  ...futureRes.assumptions.selectedHistoricalYears!.map(y => futureRes.historicalYearsStore[y]),
+  ...futureRes.assumptions.selectedProjectedYears!.map(y => futureRes.customProjectedOverrides[y]),
+];
+const futureReport = engine.computeComprehensiveLoanIntegration({
+  allYearsInputs: futureOrdered,
+  companyProfile: { ...engine.INITIAL_COMPANY_PROFILE, financialYearEnd: 'December 31' },
+  assumptions: futureRes.assumptions,
+  parsedSchedule: futureSched,
+  isScheduleImplemented: true,
+});
+assert.equal(futureReport.reconciliation.timingClassification, 'subsequent_projected_fy');
+assert.equal(futureRes.customProjectedOverrides[2026].isScheduleLocked, false, 'Pre-effective 2026 must NOT be locked by future 2028 rescheduling');
+assert.equal(futureRes.customProjectedOverrides[2028].repaymentOfBorrowings, 500000, '2028 must apply exact future rescheduled principal');
+
+// (F) Unamortized Terminal Residual Preservation (SHORTFALL — Never Artificially Zeroed)
+const partialText = [
+  'Investment Made\t1000000',
+  'Disbursement Date\t01/01/2026',
+  'First Installment Date\t01/07/2026',
+  'Expiry Date\t01/07/2027',
+  'Interval\tHalf-Yearly',
+  'Event Type\tEMI Date\tInst. Principal\tInst. Profit\tTotal\tBalance',
+  'Installment\t01/07/2026\t250000\t40000\t290000\t750000',
+  'Installment\t01/01/2027\t250000\t30000\t280000\t500000',
+  'Installment\t01/07/2027\t250000\t20000\t270000\t250000',
+].join('\n');
+const partialSched = parserMod.parseRepaymentScheduleText(partialText, 'December 31', [2023, 2024, 2025, 2026, 2027, 2028], 'Partial.txt');
+assert.equal(partialSched.closingBalance, 250000, 'Partial schedule closing balance must preserve unamortized 250,000 residual');
+const partialRes = engine.implementRepaymentScheduleIntoModel({
+  schedule: partialSched,
+  historicalYearsStore: Object.fromEntries(engine.INITIAL_HISTORICAL_INPUTS.map(h => [h.year, h])),
+  customProjectedOverrides: {},
+  assumptions: { ...engine.DEFAULT_PROJECTION_ASSUMPTIONS, selectedProjectedYears: [2026, 2027, 2028], projectedYearsCount: 3 },
+  financialYearEnd: 'December 31',
+  autoIncludeScheduleYears: true,
+  alignHistoricalScale: false,
+});
+assert.equal(partialRes.customProjectedOverrides[2028].longTermBorrowings, 250000, 'Terminal 2028 must carry forward exact 250,000 unamortized residual without artificial zeroing');
+const partialOrdered = [
+  ...partialRes.assumptions.selectedHistoricalYears!.map(y => partialRes.historicalYearsStore[y]),
+  ...partialRes.assumptions.selectedProjectedYears!.map(y => partialRes.customProjectedOverrides[y]),
+];
+const partialReport = engine.computeComprehensiveLoanIntegration({
+  allYearsInputs: partialOrdered,
+  companyProfile: { ...engine.INITIAL_COMPANY_PROFILE, financialYearEnd: 'December 31' },
+  assumptions: partialRes.assumptions,
+  parsedSchedule: partialSched,
+  isScheduleImplemented: true,
+});
+assert.equal(partialReport.finalZeroBalance.status, 'SHORTFALL');
+assert.equal(partialReport.finalZeroBalance.isZeroBalanced, false);
+assert.equal(partialReport.finalZeroBalance.actualFinalProjectedClosingLoan, 250000);
+const partialFa = engine.calculateScheduleOfFixedAssets(partialOrdered);
+const partialInc = engine.calculateIncomeStatement(partialOrdered, partialFa);
+const partialCf = engine.calculateCashFlowStatement(partialOrdered, partialInc, partialFa);
+const partialEq = engine.calculateEquityStatement(partialOrdered, partialInc);
+const partialBs = engine.calculateBalanceSheet(partialOrdered, partialEq, partialFa, partialCf, undefined, partialInc);
+const partialDscr = engine.calculateDebtServiceCoverage(partialOrdered, partialInc, partialBs, partialCf, partialSched);
+const partialAudit = auditMod.runComprehensiveCharteredAudit({
+  inputs: partialOrdered,
+  incomeStatements: partialInc,
+  balanceSheets: partialBs,
+  cashFlowStatements: partialCf,
+  equityStatements: partialEq,
+  fixedAssetsSchedule: partialFa,
+  debtServiceCoverage: partialDscr,
+  assumptions: partialRes.assumptions,
+  companyProfile: { ...engine.INITIAL_COMPANY_PROFILE, financialYearEnd: 'December 31' },
+  cellOverrides: {},
+  statementConfig: engine.DEFAULT_STATEMENT_CONFIG_ITEMS,
+  parsedSchedule: partialSched,
+  isScheduleImplemented: true,
+  loanIntegrationReport: partialReport,
+});
+assert(
+  partialAudit.findings.some(f => f.id.startsWith('audit-final-year-lt-unamortized-') && f.requiresManualVerification),
+  'Audit engine must flag unamortized residual requiring manual verification instead of silently zeroing'
+);
+
+// (G) Clean 16-Item Pre-Output Validation Checklist + Note 7.00 Roll-Forward Parity + Multi-Format Exports
+const cleanAbabilLoanReport = engine.computeComprehensiveLoanIntegration({
+  allYearsInputs: ababilOrdered,
+  companyProfile: engine.INITIAL_COMPANY_PROFILE,
+  assumptions: ababilResult.assumptions,
+  parsedSchedule: ababilSched,
+  isScheduleImplemented: true,
+});
+assert.equal(cleanAbabilLoanReport.checklist.length, 16, 'Checklist must contain exactly 16 mandatory items (CHK-01..CHK-16)');
+for (let c = 1; c <= 16; c++) {
+  const expectedCode = `CHK-${String(c).padStart(2, '0')}`;
+  assert(cleanAbabilLoanReport.checklist.some(item => item.code === expectedCode), `Checklist missing ${expectedCode}`);
+}
+assert.equal(cleanAbabilLoanReport.finalZeroBalance.status, 'EXACT_ZERO', 'Clean ABABIL must satisfy Final Zero-Balance Validation');
+assert.equal(cleanAbabilLoanReport.finalZeroBalance.isZeroBalanced, true);
+
+// Note 7.00 Projected Format Roll-Forward rows
+const abQuantNotes = engine.buildProjectedQuantNoteRows(abProj);
+const note7Row = abQuantNotes.find(r => r.noteNo === '7.00')!;
+const note7Open = abQuantNotes.find(r => r.label.includes('Opening Long-Term Loan'))!;
+const note7Repaid = abQuantNotes.find(r => r.label.includes('Principal Repayment'))!;
+assert(note7Row && note7Open && note7Repaid, 'Projected Quant Notes must include Note 7.00 and its indented Roll-Forward lines');
+const maxAbProjIdx = abProj.reduce((bestIdx, cur, idx, arr) => (cur.year > arr[bestIdx].year ? idx : bestIdx), 0);
+assert.equal(note7Row.values[maxAbProjIdx], 0, 'Final year Note 7.00 Closing Loan must be 0');
+
+// Excel / Word / PDF Export integration with loanIntegrationReport & Multi-Facility sheet
+capturedWorkbooks.length = 0;
+capturedPdfText.length = 0;
+exportsMod.clearCapturedDocxExportsForTest();
+
+exportsMod.exportRepaymentScheduleExcel(engine.INITIAL_COMPANY_PROFILE, multiParsed, undefined, 'multi_sched.xlsx', resolvedLoanReport);
+exportsMod.exportCompletePackageExcel(
+  engine.INITIAL_COMPANY_PROFILE,
+  abInc,
+  abBs,
+  abCf,
+  abEq,
+  abFa,
+  abNotes,
+  'ab_complete_audit.xlsx',
+  abDscr,
+  undefined,
+  ababilSched,
+  cleanAbabilLoanReport
+);
+exportsMod.exportProjectedFinancialsExcel(
+  engine.INITIAL_COMPANY_PROFILE,
+  abProj,
+  undefined,
+  undefined,
+  ababilSched,
+  abDscr,
+  cleanAbabilLoanReport
+);
+
+await exportsMod.exportRepaymentScheduleWord(engine.INITIAL_COMPANY_PROFILE, multiParsed, undefined, 'multi_sched.docx', resolvedLoanReport);
+exportsMod.exportRepaymentSchedulePdf(engine.INITIAL_COMPANY_PROFILE, multiParsed, undefined, 'multi_sched.pdf', resolvedLoanReport);
+
+assert.equal(capturedWorkbooks.length, 3, 'Expected 3 Section 12 Excel workbooks');
+capturedWorkbooks.forEach(({ wb }) => validateFormulaCells(wb));
+assert(capturedWorkbooks[0].wb.SheetNames.some(s => s.startsWith('Fac 1')), 'Multi-facility Excel export must include separate Fac 1 sheet');
+assert(capturedWorkbooks[0].wb.SheetNames.includes('Loan Audit & Roll-Forward'), 'Schedule Excel export must include Loan Audit & Roll-Forward sheet');
+assert(capturedWorkbooks[1].wb.SheetNames.includes('9. Loan Roll-Forward & Audit'), 'Complete Package Excel export must include 9. Loan Roll-Forward & Audit sheet');
+assert(capturedWorkbooks[2].wb.SheetNames.includes('Loan Roll-Forward & Audit'), 'Projected Financials Excel export must include Loan Roll-Forward & Audit sheet');
+
+const s12Docx = exportsMod.getCapturedDocxExportsForTest();
+assert.equal(s12Docx.length, 1);
+const s12DocxText = extractZipXmlText(s12Docx[0].buffer!);
+assert(s12DocxText.includes('CHK-16') && s12DocxText.includes('MULTI-FACILITY LOAN BREAKDOWN'), 'Schedule Word export must include multi-facility breakdown & 16-item checklist');
+assert.equal(capturedPdfText.length, 1);
+assert(pdfHasText(capturedPdfText[0].text, 'CHK-16'), 'Schedule PDF export must include CHK-16 checklist');
+
 pdfHookActive = false;
 xlsxCjs.writeFile = origWriteFile;
 
-console.log('ALL VERIFICATION CHECKS PASSED! Workbooks:', capturedWorkbooks.map(c => c.filename), 'Docx:', p2DocxList.map(d => `${d.filename}(${d.size}B)`));
+console.log('ALL VERIFICATION CHECKS PASSED! Workbooks:', capturedWorkbooks.map(c => c.filename), 'Docx:', s12Docx.map(d => `${d.filename}(${d.size}B)`));
 
 
 

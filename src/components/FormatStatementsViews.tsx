@@ -28,6 +28,7 @@ import {
   YearDataInput,
   ParsedRepaymentSchedule,
   DebtServiceCoverageYear,
+  LoanIntegrationReport,
 } from '../types/financial';
 import {
   resolveEffectiveLabel,
@@ -1738,6 +1739,7 @@ interface ProjectedFormatSuiteViewProps {
   cellOverrides?: StatementCellOverrides;
   parsedSchedule?: ParsedRepaymentSchedule | null;
   debtServiceCoverage?: DebtServiceCoverageYear[];
+  loanIntegrationReport?: LoanIntegrationReport;
 }
 
 export const ProjectedFormatSuiteView: React.FC<ProjectedFormatSuiteViewProps> = ({
@@ -1755,6 +1757,7 @@ export const ProjectedFormatSuiteView: React.FC<ProjectedFormatSuiteViewProps> =
   cellOverrides = {},
   parsedSchedule = null,
   debtServiceCoverage = [],
+  loanIntegrationReport,
 }) => {
   const [subTab, setSubTab] = useState<'all' | 'bs' | 'pl' | 'cf' | 'notes' | 'sched'>('all');
   const [isCustomizeMode, setIsCustomizeMode] = useState<boolean>(false);
@@ -1954,7 +1957,7 @@ export const ProjectedFormatSuiteView: React.FC<ProjectedFormatSuiteViewProps> =
           )}
           <button
             type="button"
-            onClick={() => exportProjectedFinancialsExcel(companyProfile, projData, exportSyncOptions, undefined, parsedSchedule, debtServiceCoverage)}
+            onClick={() => exportProjectedFinancialsExcel(companyProfile, projData, exportSyncOptions, undefined, parsedSchedule, debtServiceCoverage, loanIntegrationReport)}
             className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-colors whitespace-nowrap shrink-0"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" />
@@ -1962,7 +1965,7 @@ export const ProjectedFormatSuiteView: React.FC<ProjectedFormatSuiteViewProps> =
           </button>
           <button
             type="button"
-            onClick={() => exportProjectedFinancialsWord(companyProfile, projData, exportSyncOptions, undefined, parsedSchedule, debtServiceCoverage)}
+            onClick={() => exportProjectedFinancialsWord(companyProfile, projData, exportSyncOptions, undefined, parsedSchedule, debtServiceCoverage, loanIntegrationReport)}
             className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-colors whitespace-nowrap shrink-0"
           >
             <FileText className="w-3.5 h-3.5" />
@@ -1970,7 +1973,7 @@ export const ProjectedFormatSuiteView: React.FC<ProjectedFormatSuiteViewProps> =
           </button>
           <button
             type="button"
-            onClick={() => exportProjectedFinancialsPdf(companyProfile, projData, exportSyncOptions, undefined, parsedSchedule, debtServiceCoverage)}
+            onClick={() => exportProjectedFinancialsPdf(companyProfile, projData, exportSyncOptions, undefined, parsedSchedule, debtServiceCoverage, loanIntegrationReport)}
             className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-colors whitespace-nowrap shrink-0"
           >
             <Download className="w-3.5 h-3.5" />
