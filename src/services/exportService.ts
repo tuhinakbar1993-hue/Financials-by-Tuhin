@@ -2543,6 +2543,7 @@ function buildLoanIntegrationAuditWorksheet(
     ['1. RESCHEDULING EFFECTIVE DATE & CLASSIFICATION'],
     ['Financial Year End', company.financialYearEnd, 'Timing Classification', recon.timingClassification],
     ['Effective Date (Raw / ISO)', recon.effectiveDateISO || recon.effectiveDateRaw || 'Not Specified', 'Effective Financial Year', recon.effectiveFinancialYear ?? 'N/A'],
+    ['Applicable Interest Rate (% p.a.)', recon.applicableInterestRatePct !== undefined ? `${recon.applicableInterestRatePct.toFixed(2)}% (${recon.interestRateSource || 'schedule'})` : 'Default', 'Pre-Effective Split Days / Accrued Int.', recon.isMidYearEffective ? `${recon.preEffectiveDays ?? 0}d / ${fmtExportNum(recon.preReschedulingAccruedInterest ?? 0)}` : 'Full FY Boundary'],
     ['Multi-Facility Count', report.facilityCount, 'Pre-Effective Rows Excluded', excludedCount],
     [],
     ['2. RESCHEDULING DATE BALANCE RECONCILIATION'],
@@ -2623,6 +2624,7 @@ function buildLoanIntegrationDocxElements(
       ['Reconciliation Parameter', 'Value', 'Audit Control Metric', 'Status / Value'],
       [
         ['Effective Date (ISO)', recon.effectiveDateISO || recon.effectiveDateRaw || 'Not Specified', 'Timing Classification', recon.timingClassification],
+        ['Applicable Interest Rate', recon.applicableInterestRatePct !== undefined ? `${recon.applicableInterestRatePct.toFixed(2)}% p.a.` : '-', 'Pre-Rescheduling Accrued Interest', recon.isMidYearEffective ? `${recon.preEffectiveDays ?? 0}d: ${fmtExportNum(recon.preReschedulingAccruedInterest ?? 0)}` : 'Full FY'],
         ['Pre-Rescheduling Calculated Principal', recon.calculatedOutstandingPrincipal, 'Schedule Rescheduled Principal', recon.scheduleRescheduledPrincipal],
         ['Principal Discrepancy (Sched - Calc)', recon.difference, 'Verified Opening Principal', recon.verifiedRescheduledPrincipal],
         ['Final Year Actual Closing Loan', zeroVal.actualFinalProjectedClosingLoan, 'Zero-Balance Achieved', zeroVal.isZeroBalanced ? 'YES (0.00)' : `NO (${fmtExportNum(zeroVal.actualFinalProjectedClosingLoan)})`],
@@ -2694,6 +2696,7 @@ function renderLoanIntegrationPdfPages(
   autoTable(doc, {
     body: [
       ['Effective Date', recon.effectiveDateISO || recon.effectiveDateRaw || 'Not Specified', 'Classification', recon.timingClassification],
+      ['Applicable Interest Rate', recon.applicableInterestRatePct !== undefined ? `${recon.applicableInterestRatePct.toFixed(2)}% p.a.` : '-', 'Pre-Rescheduling Accrued Interest', recon.isMidYearEffective ? `${recon.preEffectiveDays ?? 0}d: ${fmtExportNum(recon.preReschedulingAccruedInterest ?? 0)}` : 'Full FY'],
       ['Calculated Pre-Rescheduling Balance', fmtExportNum(recon.calculatedOutstandingPrincipal), 'Schedule Rescheduled Principal', fmtExportNum(recon.scheduleRescheduledPrincipal)],
       ['Difference (Schedule - Calculated)', fmtExportNum(recon.difference), 'Verified Opening Principal', fmtExportNum(recon.verifiedRescheduledPrincipal)],
       ['Final Year Closing Balance', fmtExportNum(zeroVal.actualFinalProjectedClosingLoan), 'Zero-Balance Validation', zeroVal.isZeroBalanced ? 'YES (0.00)' : `Variance (${zeroVal.firstDiscrepancyYear ?? 'Terminal'})`],

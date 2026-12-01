@@ -2202,6 +2202,178 @@ assert(s12DocxText.includes('CHK-16') && s12DocxText.includes('MULTI-FACILITY LO
 assert.equal(capturedPdfText.length, 1);
 assert(pdfHasText(capturedPdfText[0].text, 'CHK-16'), 'Schedule PDF export must include CHK-16 checklist');
 
+// ============================================================================
+// 13. DISBURSEMENT-DATE-ANCHORED INTEREST RATE, PRE-RESCHEDULING ADJUSTMENTS & PROJECTED NIL LOAN TESTS
+// ============================================================================
+
+// (A) ABABIL mathematical row-implied interest rate inference (15.50% Actual/360) + explicit header extraction
+assert.equal(ababilSched.metadata.impliedAnnualProfitRatePct, 15.5, 'ABABIL schedule must mathematically infer 15.50% p.a.');
+assert.equal(ababilSched.metadata.interestBasisDetected, 'Actual/360', 'ABABIL schedule must detect Actual/360 profit basis');
+
+const customRateSchedText = [
+  'Opening Outstanding Principal\t1000000',
+  'Rescheduled Principal\t1120000',
+  'Interest Rate\t12.00%',
+  'Disbursement Date\t01/01/2027',
+  'First Installment Date\t01/07/2027',
+  'Expiry Date\t01/07/2028',
+  'Interval\tHalf-Yearly',
+  'Event Type\tEMI Date\tInst. Principal\tInst. Profit\tTotal\tBalance',
+  'Disbursement\t01/01/2027\t0\t0\t1120000\t0',
+  'Installment\t01/07/2027\t360000\t67200\t427200\t760000',
+  'Installment\t01/01/2028\t380000\t45600\t425600\t380000',
+  'Installment\t01/07/2028\t380000\t22800\t402800\t0',
+].join('\n');
+const customRateSched = parserMod.parseRepaymentScheduleText(
+  customRateSchedText,
+  'December 31',
+  [2023, 2024, 2025, 2026, 2027, 2028, 2029],
+  'Custom_Rate_12Pct.txt'
+);
+assert.equal(customRateSched.metadata.annualProfitRatePct, 12, 'Header Interest Rate 12.00% must be extracted');
+const customRateRes = engine.implementRepaymentScheduleIntoModel({
+  schedule: customRateSched,
+  historicalYearsStore: Object.fromEntries(engine.INITIAL_HISTORICAL_INPUTS.map(h => [h.year, h])),
+  customProjectedOverrides: {},
+  assumptions: { ...engine.DEFAULT_PROJECTION_ASSUMPTIONS, selectedProjectedYears: [2026, 2027, 2028, 2029], projectedYearsCount: 4 },
+  financialYearEnd: 'December 31',
+  autoIncludeScheduleYears: true,
+  alignHistoricalScale: false,
+});
+assert.equal(customRateRes.assumptions.loanInterestRatePct, 12, 'Implemented assumptions must adopt schedule rate 12.00%');
+assert.equal(customRateRes.historicalYearsStore[2025].longTermBorrowings, 1000000, 'Previous FY 2025 LT Loan must reflect Opening Outstanding Principal (1,000,000)');
+assert.equal(customRateRes.customProjectedOverrides[2026].financeCost, 120000, 'Pre-rescheduling FY 2026 Finance Cost must be 12% of 1,000,000 = 120,000');
+assert.equal(customRateRes.customProjectedOverrides[2026].longTermBorrowings, 1120000, 'Pre-rescheduling FY 2026 closing LT Loan must bridge up to Rescheduled Principal (1,120,000) before 01/01/2027');
+assert.equal(customRateRes.customProjectedOverrides[2028].longTermBorrowings, 0, 'Schedule terminal FY 2028 LT Loan must be NIL (0)');
+assert.equal(customRateRes.customProjectedOverrides[2029].longTermBorrowings, 0, 'Post-schedule FY 2029 LT Loan must remain NIL (0)');
+
+// (B) Automatic pro-rata pre-effective Finance Cost on Mid-Year Disbursement Date (01/07/2026) + Audit lock parity
+const midAutoSchedText = [
+  'Investment Made\t1000000',
+  'Interest Rate\t12.00%',
+  'Disbursement Date\t01/07/2026',
+  'First Installment Date\t31/12/2026',
+  'Expiry Date\t31/12/2027',
+  'Interval\tHalf-Yearly',
+  'Event Type\tEMI Date\tInst. Principal\tInst. Profit\tTotal\tBalance',
+  'Disbursement\t01/07/2026\t0\t0\t1000000\t0',
+  'Installment\t31/12/2026\t400000\t60000\t460000\t600000',
+  'Installment\t30/06/2027\t300000\t36000\t336000\t300000',
+  'Installment\t31/12/2027\t300000\t18000\t318000\t0',
+].join('\n');
+const midAutoSched = parserMod.parseRepaymentScheduleText(
+  midAutoSchedText,
+  'December 31',
+  [2023, 2024, 2025, 2026, 2027, 2028],
+  'MidYear_Auto_ProRata.txt'
+);
+const midAutoRes = engine.implementRepaymentScheduleIntoModel({
+  schedule: midAutoSched,
+  historicalYearsStore: Object.fromEntries(engine.INITIAL_HISTORICAL_INPUTS.map(h => [h.year, h])),
+  customProjectedOverrides: {},
+  assumptions: { ...engine.DEFAULT_PROJECTION_ASSUMPTIONS, selectedProjectedYears: [2026, 2027, 2028], projectedYearsCount: 3 },
+  financialYearEnd: 'December 31',
+  autoIncludeScheduleYears: true,
+  alignHistoricalScale: false,
+});
+const midAuto2026 = midAutoRes.customProjectedOverrides[2026];
+// 2026-01-01 -> 2026-07-01 = 181 days out of 365 days on 1,000,000 @ 12% = 59,506.85
+const expectedAutoPreFin = Math.round(((1000000 * 0.12 * (181 / 365)) + Number.EPSILON) * 100) / 100;
+assert(Math.abs((midAuto2026.preEffectiveFinanceCost ?? 0) - expectedAutoPreFin) < 0.05, 'Must auto-calculate pro-rata pre-effective Finance Cost');
+assert(Math.abs(midAuto2026.financeCost - (60000 + expectedAutoPreFin)) < 0.05, '2026 Finance Cost must combine auto pre-effective interest + scheduled profit');
+assert.equal(midAuto2026.scheduleFinanceCostLocked, midAuto2026.financeCost, 'scheduleFinanceCostLocked must match combined pre-effective + scheduled Finance Cost');
+assert.equal(midAutoRes.customProjectedOverrides[2028].longTermBorrowings, 0, 'Final Projected Year LT Loan must be NIL (0)');
+
+const midAutoOrdered = [
+  ...midAutoRes.assumptions.selectedHistoricalYears!.map(y => midAutoRes.historicalYearsStore[y]),
+  ...midAutoRes.assumptions.selectedProjectedYears!.map(y => midAutoRes.customProjectedOverrides[y]),
+];
+const midAutoFa = engine.calculateScheduleOfFixedAssets(midAutoOrdered);
+const midAutoInc = engine.calculateIncomeStatement(midAutoOrdered, midAutoFa);
+const midAutoCf = engine.calculateCashFlowStatement(midAutoOrdered, midAutoInc, midAutoFa);
+const midAutoEq = engine.calculateEquityStatement(midAutoOrdered, midAutoInc);
+const midAutoBs = engine.calculateBalanceSheet(midAutoOrdered, midAutoEq, midAutoFa, midAutoCf, undefined, midAutoInc);
+const midAutoValIssues = engine.validateFinancialModel(midAutoOrdered, midAutoInc, midAutoBs, midAutoCf, midAutoEq, midAutoFa);
+const midAutoValErrors = midAutoValIssues.filter(i => i.severity === 'error');
+assert.equal(midAutoValErrors.length, 0, `Mid-year auto pro-rata model must validate cleanly, got: ${midAutoValErrors.map(e => e.message).join('; ')}`);
+const midAutoDscr = engine.calculateDebtServiceCoverage(midAutoOrdered, midAutoInc, midAutoBs, midAutoCf, midAutoSched);
+const midAutoReport = engine.computeComprehensiveLoanIntegration({
+  allYearsInputs: midAutoOrdered,
+  companyProfile: { ...engine.INITIAL_COMPANY_PROFILE, financialYearEnd: 'December 31' },
+  assumptions: midAutoRes.assumptions,
+  parsedSchedule: midAutoSched,
+  isScheduleImplemented: true,
+});
+assert.equal(midAutoReport.reconciliation.applicableInterestRatePct, 12);
+assert.equal(midAutoReport.reconciliation.preEffectiveDays, 181);
+assert.equal(midAutoReport.finalZeroBalance.isZeroBalanced, true);
+assert(midAutoBs.every(b => Math.abs(b.balanceCheck) < 0.01), 'Every BS year must balance 0.00');
+assert(midAutoCf.every(c => c.reconciliationStatus === 'RECONCILED'), 'Every CF year must be RECONCILED');
+
+const midAutoAudit = auditMod.runComprehensiveCharteredAudit({
+  inputs: midAutoOrdered,
+  incomeStatements: midAutoInc,
+  balanceSheets: midAutoBs,
+  cashFlowStatements: midAutoCf,
+  equityStatements: midAutoEq,
+  fixedAssetsSchedule: midAutoFa,
+  debtServiceCoverage: midAutoDscr,
+  assumptions: midAutoRes.assumptions,
+  companyProfile: { ...engine.INITIAL_COMPANY_PROFILE, financialYearEnd: 'December 31' },
+  cellOverrides: {},
+  statementConfig: engine.DEFAULT_STATEMENT_CONFIG_ITEMS,
+  parsedSchedule: midAutoSched,
+  isScheduleImplemented: true,
+  loanIntegrationReport: midAutoReport,
+});
+assert(!midAutoAudit.findings.some(f => f.id.startsWith('audit-sched-lock-')), 'Mid-year split lock check must NOT trigger false lock deviation');
+
+// (C) Driver auto-fill after schedule implementation must preserve schedule-locked debt & terminal NIL LT Borrowings
+const afterDriverSeries = engine.calculateDriverAutoFillSeries(
+  'salesRevenue',
+  2026,
+  2000000,
+  midAutoOrdered.map(y => y.year),
+  midAutoRes.assumptions,
+  midAutoOrdered,
+  10
+);
+const afterDriverYears = engine.recalculateAllYearsWithUpdatedDriver(midAutoOrdered, 'salesRevenue', afterDriverSeries, midAutoRes.assumptions);
+assert.equal(afterDriverYears.find(y => y.year === 2027)!.longTermBorrowings, 0, '2027 schedule-locked LT must stay 0 after sales driver auto-fill');
+assert.equal(afterDriverYears.find(y => y.year === 2028)!.longTermBorrowings, 0, 'Terminal 2028 LT must stay NIL (0) after sales driver auto-fill');
+
+// (D) Gestation / Disbursement-only effective FY (01/12/2026 Disb, 01/01/2027 1st EMI) preserves pre-effective 2026 Finance Cost & settles to NIL
+const gestSchedText = [
+  'Investment Made\t600000',
+  'Interest Rate\t10.00%',
+  'Disbursement Date\t01/12/2026',
+  'First Installment Date\t01/01/2027',
+  'Expiry Date\t01/07/2027',
+  'Interval\tHalf-Yearly',
+  'Event Type\tEMI Date\tInst. Principal\tInst. Profit\tTotal\tBalance',
+  'Disbursement\t01/12/2026\t0\t0\t0\t600000',
+  'Installment\t01/01/2027\t300000\t30000\t330000\t300000',
+  'Installment\t01/07/2027\t300000\t15000\t315000\t0',
+].join('\n');
+const gestSched = parserMod.parseRepaymentScheduleText(
+  gestSchedText,
+  'December 31',
+  [2023, 2024, 2025, 2026, 2027, 2028],
+  'Gestation_Dec_Disb.txt'
+);
+const gestRes = engine.implementRepaymentScheduleIntoModel({
+  schedule: gestSched,
+  historicalYearsStore: Object.fromEntries(engine.INITIAL_HISTORICAL_INPUTS.map(h => [h.year, h])),
+  customProjectedOverrides: {},
+  assumptions: { ...engine.DEFAULT_PROJECTION_ASSUMPTIONS, selectedProjectedYears: [2026, 2027, 2028], projectedYearsCount: 3 },
+  financialYearEnd: 'December 31',
+  autoIncludeScheduleYears: true,
+  alignHistoricalScale: false,
+});
+assert(gestRes.customProjectedOverrides[2026].financeCost > 50000, 'Gestation FY 2026 must recognize Jan–Nov pre-rescheduling Finance Cost instead of 0');
+assert.equal(gestRes.customProjectedOverrides[2026].longTermBorrowings, 600000, 'Gestation FY 2026 closing LT must equal 600,000');
+assert.equal(gestRes.customProjectedOverrides[2028].longTermBorrowings, 0, 'Final FY 2028 LT must be NIL (0)');
+
 pdfHookActive = false;
 xlsxCjs.writeFile = origWriteFile;
 

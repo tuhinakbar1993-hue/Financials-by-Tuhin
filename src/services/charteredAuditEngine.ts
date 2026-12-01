@@ -355,8 +355,10 @@ export function runComprehensiveCharteredAudit(params: RunAuditParams): Chartere
       const expectedP = inp.schedulePrincipalLocked ?? 0;
       const expectedI = inp.scheduleFinanceCostLocked ?? 0;
       const schedMatch = schedMap.get(yr);
-      const refP = isScheduleImplemented && schedMatch ? schedMatch.totalPrincipal : expectedP;
-      const refI = isScheduleImplemented && schedMatch ? schedMatch.totalProfit : expectedI;
+      const preEffP = inp.preEffectiveActualPrincipalRepayments ?? 0;
+      const preEffI = inp.preEffectiveFinanceCost ?? 0;
+      const refP = isScheduleImplemented && schedMatch ? r2(schedMatch.totalPrincipal + preEffP) : expectedP;
+      const refI = isScheduleImplemented && schedMatch ? r2(schedMatch.totalProfit + preEffI) : expectedI;
       if (Math.abs(inp.repaymentOfBorrowings - refP) > 0.05 || Math.abs(inp.financeCost - refI) > 0.05) {
         schedLockGapCount++;
         findings.push({
@@ -905,8 +907,10 @@ export function applyInstantAuditRectifications(
         workingYears[idx] = deriveDependentFinancials(updated, prevYr, nextAssumptions, updated);
       } else if (action === 'RESTORE_SCHEDULE_LOCK') {
         const s = isScheduleImplemented ? schedMap.get(yr) : undefined;
-        const lockedP = s ? s.totalPrincipal : (currYr.schedulePrincipalLocked ?? currYr.repaymentOfBorrowings);
-        const lockedI = s ? s.totalProfit : (currYr.scheduleFinanceCostLocked ?? currYr.financeCost);
+        const preEffP = currYr.preEffectiveActualPrincipalRepayments ?? 0;
+        const preEffI = currYr.preEffectiveFinanceCost ?? 0;
+        const lockedP = s ? r2(s.totalPrincipal + preEffP) : (currYr.schedulePrincipalLocked ?? currYr.repaymentOfBorrowings);
+        const lockedI = s ? r2(s.totalProfit + preEffI) : (currYr.scheduleFinanceCostLocked ?? currYr.financeCost);
         nextOverrides = clearOverridesMatching(nextOverrides, yr, [], ['income_financeCost', 'cf_repaymentOfBorrowings', 'cf_financingRepaymentBorrowings', 'cf_adjFinanceCost', 'cf_financeCostPaid']);
         const updated = deriveDependentFinancials(
           { ...currYr, repaymentOfBorrowings: lockedP, financeCost: lockedI },

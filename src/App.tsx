@@ -1007,6 +1007,7 @@ export default function App() {
   const handleImplementRepaymentSchedule = (options: {
     autoIncludeScheduleYears: boolean;
     alignHistoricalScale: boolean;
+    alignCustomHistoricalToSchedule?: boolean;
   }) => {
     if (!parsedSchedule || !parsedSchedule.isValid) return;
 
@@ -1029,6 +1030,7 @@ export default function App() {
       assumptions,
       autoIncludeScheduleYears: options.autoIncludeScheduleYears,
       alignHistoricalScale: options.alignHistoricalScale,
+      alignCustomHistoricalToSchedule: options.alignCustomHistoricalToSchedule,
       verificationOverrides: loanVerificationOverrides,
       financialYearEnd: companyProfile.financialYearEnd,
     });
@@ -1072,6 +1074,12 @@ export default function App() {
   const handleUpdateLoanVerificationOverrides = useCallback(
     (nextOverrides: LoanUserVerificationOverrides) => {
       setLoanVerificationOverrides(nextOverrides);
+      if (
+        nextOverrides.applicableInterestRatePct !== undefined &&
+        nextOverrides.applicableInterestRatePct !== assumptions.loanInterestRatePct
+      ) {
+        setAssumptions(prev => ({ ...prev, loanInterestRatePct: nextOverrides.applicableInterestRatePct }));
+      }
 
       const histYearsSorted = activeHistoricalInputs.map(y => y.year).sort((a, b) => a - b);
       const histMovChanged =

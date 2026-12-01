@@ -57,7 +57,7 @@ Important rules:
 2. Keep the original EMI Date text verbatim (e.g., "01/02/2027").
 3. Do NOT swap Inst. Principal and Inst. Profit. Include Gestation Payment, Over due Gest., and Overdue Profit when present.
 4. For the Disbursement/Effective row, set isDisbursement=true, instPrincipal=0, instProfit=0, and balance=principal balance on that date.
-5. Extract stated header metadata (originalLoanAmount, openingOutstandingPrincipal, rescheduledPrincipal, investmentMade, interval, numberOfInstallments, gestationPeriod, disbursementDate, firstInstallmentDate, expiryDate, lastInstallmentMinimized, facilityName, facilityId) and footer Total row (statedTotalPrincipal, statedTotalProfit) ONLY if explicitly present in the document. NEVER fabricate or guess missing dates or amounts.
+5. Extract stated header metadata (originalLoanAmount, openingOutstandingPrincipal, rescheduledPrincipal, investmentMade, interval, numberOfInstallments, gestationPeriod, disbursementDate, firstInstallmentDate, expiryDate, lastInstallmentMinimized, annualProfitRatePct, facilityName, facilityId) and footer Total row (statedTotalPrincipal, statedTotalProfit) ONLY if explicitly present in the document. NEVER fabricate or guess missing dates or amounts.
 6. If the document contains multiple separate loan facilities / accounts, populate the 'facilities' array with each facility extracted separately AND populate each row's facilityId/facilityName.`;
 
       const rowSchema = {
@@ -110,6 +110,7 @@ Important rules:
               firstInstallmentDate: { type: Type.STRING },
               expiryDate: { type: Type.STRING },
               lastInstallmentMinimized: { type: Type.STRING },
+              annualProfitRatePct: { type: Type.NUMBER },
               statedTotalPrincipal: { type: Type.NUMBER },
               statedTotalProfit: { type: Type.NUMBER },
               rows: {
@@ -133,6 +134,7 @@ Important rules:
                     disbursementDate: { type: Type.STRING },
                     firstInstallmentDate: { type: Type.STRING },
                     expiryDate: { type: Type.STRING },
+                    annualProfitRatePct: { type: Type.NUMBER },
                     statedTotalPrincipal: { type: Type.NUMBER },
                     statedTotalProfit: { type: Type.NUMBER },
                     rows: {

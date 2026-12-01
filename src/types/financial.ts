@@ -620,6 +620,8 @@ export interface RepaymentScheduleMetadata {
   lastInstallmentMinimized?: string;
   preparedByNote?: string;
   annualProfitRatePct?: number;
+  impliedAnnualProfitRatePct?: number;
+  interestBasisDetected?: 'Actual/360' | 'Actual/365' | 'Periodic';
   statedTotalPrincipal?: number;
   statedTotalProfit?: number;
   facilityId?: string;
@@ -717,6 +719,11 @@ export interface ReschedulingDateReconciliation {
   difference: number;
   hasDiscrepancy: boolean;
   userVerifiedOverride?: boolean;
+  applicableInterestRatePct?: number;
+  interestRateSource?: 'user_override' | 'schedule_header' | 'schedule_implied' | 'model_assumption';
+  preEffectiveDays?: number;
+  isMidYearEffective?: boolean;
+  preReschedulingAccruedInterest?: number;
 }
 
 export interface LoanRollForwardYear {
@@ -795,6 +802,8 @@ export interface LoanUserVerificationOverrides {
   firstInstallmentDateRaw?: string;
   expiryDateRaw?: string;
   interval?: string;
+  applicableInterestRatePct?: number;
+  alignCustomHistoricalToSchedule?: boolean;
   includePreEffectiveRows?: boolean;
   verifiedRescheduledPrincipalOverride?: number;
   authorizedAdditionalBorrowingsByYear?: Record<number, number>;

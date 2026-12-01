@@ -280,6 +280,20 @@ export function findFinancialYearForDate(dateISO: string, fyEnd?: string): numbe
   return yr;
 }
 
+export function daysBetweenISO(startISO: string, endISO: string): number {
+  const [sy, sm, sd] = (startISO || '').split('-').map(Number);
+  const [ey, em, ed] = (endISO || '').split('-').map(Number);
+  if ([sy, sm, sd, ey, em, ed].some(isNaN)) return 0;
+  return Math.round((Date.UTC(ey, em - 1, ed) - Date.UTC(sy, sm - 1, sd)) / 86400000);
+}
+
+export function addDaysToISO(dateISO: string, days: number): string {
+  const [y, m, d] = (dateISO || '').split('-').map(Number);
+  if ([y, m, d].some(isNaN)) return dateISO;
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+}
+
 export const INITIAL_COMPANY_PROFILE: CompanyProfile = {
   companyName: 'Apex Industrial Holdings Ltd.',
   tradingName: 'Apex Global Manufacturing',
@@ -1588,7 +1602,19 @@ export function recalculateAllYearsWithUpdatedDriver(
           }
         : existing;
 
-    const recomputed = deriveDependentFinancials(updatedDrivers, prevYearObj, assumptions, existingOverride);
+    const isTerminalZeroProj =
+      existing.isProjected &&
+      i === currentYears.length - 1 &&
+      existing.longTermBorrowings === 0 &&
+      !existing.isScheduleLocked;
+
+    const recomputed = deriveDependentFinancials(
+      updatedDrivers,
+      prevYearObj,
+      assumptions,
+      existingOverride,
+      isTerminalZeroProj ? { targetClosingLT: 0 } : undefined
+    );
     result.push(recomputed);
   }
 
@@ -1907,7 +1933,13 @@ export function deriveDependentFinancials(
       financingProceedsBorrowings = absRepayment - prevTotalDebt + Math.round(salesRevenue * varyBounded(0.03, year, 20, 0.006, 0.018, 0.045));
     }
 
-    if (hasCustomLT && hasCustomST) {
+    if (existingFullYear?.isScheduleLocked && existingFullYear.longTermBorrowings !== undefined) {
+      longTermBorrowings = Math.max(0, existingFullYear.longTermBorrowings);
+      shortTermBorrowings = hasCustomST
+        ? Math.max(0, existingFullYear.shortTermBorrowings!)
+        : Math.max(0, existingFullYear.shortTermBorrowings ?? 0);
+      financingProceedsBorrowings = existingFullYear.authorizedAdditionalBorrowings ?? 0;
+    } else if (hasCustomLT && hasCustomST) {
       longTermBorrowings = Math.max(0, existingFullYear!.longTermBorrowings!);
       shortTermBorrowings = Math.max(0, existingFullYear!.shortTermBorrowings!);
     } else if (hasCustomLT) {
@@ -5349,6 +5381,7 @@ export interface ImplementScheduleParams {
   assumptions: ProjectionAssumptions;
   autoIncludeScheduleYears?: boolean;
   alignHistoricalScale?: boolean;
+  alignCustomHistoricalToSchedule?: boolean;
   verificationOverrides?: LoanUserVerificationOverrides;
   financialYearEnd?: string;
 }
@@ -5378,6 +5411,7 @@ export function implementRepaymentScheduleIntoModel({
   assumptions,
   autoIncludeScheduleYears = true,
   alignHistoricalScale = true,
+  alignCustomHistoricalToSchedule,
   verificationOverrides,
   financialYearEnd = '31 December',
 }: ImplementScheduleParams): ImplementScheduleResult {
@@ -5507,15 +5541,58 @@ export function implementRepaymentScheduleIntoModel({
     );
   });
 
+  const alignCustomHist = Boolean(
+    alignCustomHistoricalToSchedule ?? verificationOverrides?.alignCustomHistoricalToSchedule
+  );
+  const effectiveUserProvidedHistLoanLedger = userProvidedHistLoanLedger && !alignCustomHist;
+
   const shouldScaleHist =
     alignHistoricalScale &&
-    !userProvidedHistLoanLedger &&
+    !effectiveUserProvidedHistLoanLedger &&
     (scaleFactorApplied > 1.5 || lastHistInput.salesRevenue <= 0);
   const hasFutureReschedule = schedSummaries.some(s => s.financialYear > maxHistYear);
-  const targetLoanRate = clampVal((assumptions.loanInterestRatePct ?? 15.5) / 100, 0, 0.38);
+
+  // Resolve applicable annual interest rate from Verification Override -> Schedule Header -> Facility-Weighted Implied Rate -> Model Assumption
+  const multiFacRates = (schedule.facilities || [])
+    .map(f => ({
+      principal: f.openingPrincipal || f.grandTotalPrincipal || 0,
+      rate: f.metadata.annualProfitRatePct ?? f.metadata.impliedAnnualProfitRatePct,
+    }))
+    .filter((x): x is { principal: number; rate: number } => x.rate !== undefined && x.rate > 0);
+  const weightedFacRate =
+    multiFacRates.length > 1 && multiFacRates.reduce((s, x) => s + x.principal, 0) > 0
+      ? r2(
+          multiFacRates.reduce((s, x) => s + x.principal * x.rate, 0) /
+            multiFacRates.reduce((s, x) => s + x.principal, 0)
+        )
+      : multiFacRates[0]?.rate;
+
+  const resolvedApplicableRatePct =
+    verificationOverrides?.applicableInterestRatePct ??
+    schedule.metadata.annualProfitRatePct ??
+    weightedFacRate ??
+    schedule.metadata.impliedAnnualProfitRatePct ??
+    assumptions.loanInterestRatePct ??
+    15.5;
+  const targetLoanRate = clampVal(resolvedApplicableRatePct / 100, 0, 0.38);
+
   const finalProjYear = projYears[projYears.length - 1];
   const firstSchedYear = schedYears[0];
   const lastSchedYear = schedYears[schedYears.length - 1];
+  const anchorEffYear = effectiveFinancialYear ?? firstSchedYear;
+  const lastPreEffHistYear =
+    anchorEffYear !== undefined ? Math.min(maxHistYear, anchorEffYear - 1) : maxHistYear;
+
+  const explicitPreReschedOpening = schedule.metadata.openingOutstandingPrincipal;
+  const hasExplicitLowerPreResched = Boolean(
+    explicitPreReschedOpening !== undefined &&
+      explicitPreReschedOpening > 0 &&
+      investmentMade > 0 &&
+      explicitPreReschedOpening < investmentMade * 0.9999
+  );
+  const preReschedAnchorPrincipal = hasExplicitLowerPreResched
+    ? r2(explicitPreReschedOpening!)
+    : r2(investmentMade);
 
   const baseHistRefSales = lastHistInput.salesRevenue > 0 ? lastHistInput.salesRevenue : Math.max(1000, Math.round(targetAnchorProjRev * 0.42));
   const rawHistRevCap = investmentMade > 0 && targetLoanRate > 0
@@ -5534,10 +5611,14 @@ export function implementRepaymentScheduleIntoModel({
   ): YearDataInput => {
     const sched = schedMap.get(yr);
     const isBeforeEffectiveYear = effectiveFinancialYear !== undefined && yr < effectiveFinancialYear;
-    const isDistressedHistorical = !isProjected && !sched && hasFutureReschedule && !userProvidedHistLoanLedger;
+    const isDistressedHistorical =
+      !isProjected &&
+      !sched &&
+      !effectiveUserProvidedHistLoanLedger &&
+      (hasFutureReschedule || Boolean(isBeforeEffectiveYear));
     const isFirstProjYear = isProjected && yr === firstProjYear;
-    const preserveCustomHistLT = Boolean(!isProjected && existingInput && existingInput.hasCustomLongTermBorrowings);
-    const preserveCustomHistST = Boolean(!isProjected && existingInput && existingInput.hasCustomShortTermBorrowings);
+    const preserveCustomHistLT = Boolean(!isProjected && !alignCustomHist && existingInput && existingInput.hasCustomLongTermBorrowings);
+    const preserveCustomHistST = Boolean(!isProjected && !alignCustomHist && existingInput && existingInput.hasCustomShortTermBorrowings);
 
     // Determine Sales Revenue on irregular non-uniform business curve
     let salesRevenue: number;
@@ -5732,11 +5813,32 @@ export function implementRepaymentScheduleIntoModel({
     let shortTermBorrowings = 0;
     let longTermBorrowings = 0;
 
+    let preEffFinValue: number | undefined = existingInput?.preEffectiveFinanceCost;
+    let preEffPrinValue = 0;
+
     if (sched && !isBeforeEffectiveYear) {
       const isEffYrMidSplit = yr === effectiveFinancialYear && isMidYearEffective;
       const preEffAdd = isEffYrMidSplit ? Math.max(0, existingInput?.preEffectiveActualDisbursements ?? 0) : 0;
       const preEffPrin = isEffYrMidSplit ? Math.max(0, existingInput?.preEffectiveActualPrincipalRepayments ?? 0) : 0;
-      const preEffFin = isEffYrMidSplit ? Math.max(0, existingInput?.preEffectiveFinanceCost ?? 0) : 0;
+      preEffPrinValue = preEffPrin;
+      let preEffFin = 0;
+      if (isEffYrMidSplit) {
+        if (existingInput?.preEffectiveFinanceCost !== undefined) {
+          preEffFin = Math.max(0, existingInput.preEffectiveFinanceCost);
+        } else if (effBounds && effectiveDateISO && targetLoanRate > 0) {
+          const preDays = Math.max(0, daysBetweenISO(effBounds.fyStartDateISO, effectiveDateISO));
+          const fyDays = Math.max(
+            1,
+            daysBetweenISO(effBounds.fyStartDateISO, addDaysToISO(effBounds.fyEndDateISO, 1))
+          );
+          const preEffClosingDebt = Math.max(0, r2(prevTotalDebt + preEffAdd - preEffPrin));
+          const preEffAvgDebt = prevTotalDebt > 0 ? r2((prevTotalDebt + preEffClosingDebt) / 2) : preEffClosingDebt;
+          preEffFin = preEffAvgDebt > 0 && preDays > 0
+            ? r2(preEffAvgDebt * targetLoanRate * (preDays / fyDays))
+            : 0;
+        }
+        preEffFinValue = preEffFin;
+      }
 
       exactFinanceCost = r2(sched.totalProfit + preEffFin);
       exactRepayment = r2(sched.totalPrincipal + preEffPrin);
@@ -5746,7 +5848,7 @@ export function implementRepaymentScheduleIntoModel({
       shortTermBorrowings = preserveCustomHistST ? Math.max(0, existingInput!.shortTermBorrowings) : 0;
       // Compute closing from schedule closing + any explicit authorized post-effective additions
       longTermBorrowings = Math.max(0, r2(sched.closingBalance + authorizedAdditionThisYear));
-    } else if (!isProjected && userProvidedHistLoanLedger && existingInput) {
+    } else if (!isProjected && effectiveUserProvidedHistLoanLedger && existingInput) {
       // Preserve explicit historical 3-year loan roll-forward without overwriting or applying schedule retrospectively
       const histOpen = prevYear
         ? prevYear.longTermBorrowings
@@ -5788,16 +5890,18 @@ export function implementRepaymentScheduleIntoModel({
 
       if (preserveCustomHistLT) {
         longTermBorrowings = Math.max(0, existingInput!.longTermBorrowings);
-      } else if (investmentMade > 0) {
-        const hIdx = Math.max(0, histYears.indexOf(yr));
-        if (hIdx >= histYears.length - 1 || yr === maxHistYear) {
-          longTermBorrowings = r2(investmentMade);
+      } else if (preReschedAnchorPrincipal > 0) {
+        const preEffHistList = histYears.filter(hy => anchorEffYear === undefined || hy < anchorEffYear);
+        const hIdx = Math.max(0, preEffHistList.indexOf(yr));
+        if (yr >= lastPreEffHistYear) {
+          longTermBorrowings = preReschedAnchorPrincipal;
         } else {
-          const baseProgressFrac = 0.78 + (0.14 * hIdx) / Math.max(1, histYears.length - 1);
+          const denom = Math.max(1, preEffHistList.length - 1);
+          const baseProgressFrac = 0.78 + (0.14 * hIdx) / denom;
           const variedFrac = varyBounded(baseProgressFrac, yr, 25, 0.025, 0.72, 0.95);
-          const candidateLt = r2(investmentMade * variedFrac);
+          const candidateLt = r2(preReschedAnchorPrincipal * variedFrac);
           longTermBorrowings = prevYear && candidateLt <= prevYear.longTermBorrowings
-            ? r2(Math.min(investmentMade * 0.97, prevYear.longTermBorrowings * 1.08))
+            ? r2(Math.min(preReschedAnchorPrincipal * 0.97, prevYear.longTermBorrowings * 1.08))
             : candidateLt;
         }
       } else {
@@ -5850,9 +5954,13 @@ export function implementRepaymentScheduleIntoModel({
         ? Math.max(0, existingInput.longTermBorrowings)
         : Math.round((existingInput.longTermBorrowings || 0) * (shouldScaleHist ? histRevenueScale : 1));
     } else {
-      // Projected years outside schedule coverage (pre-effective arrangement OR post-schedule completed/unamortized residual)
+      // Projected years outside schedule coverage (pre-effective arrangement, intra-schedule moratorium, OR post-schedule completed/unamortized residual)
+      const effAnchorYr = effectiveFinancialYear ?? firstSchedYear;
       const inPreScheduleArrangement = Boolean(
-        isProjected && hasFutureReschedule && firstSchedYear && yr < firstSchedYear
+        isProjected && effAnchorYr && yr < effAnchorYr
+      );
+      const inIntraScheduleMoratorium = Boolean(
+        isProjected && effAnchorYr && lastSchedYear && yr >= effAnchorYr && yr < lastSchedYear
       );
       const isAfterScheduleEnd = Boolean(isProjected && lastSchedYear && yr > lastSchedYear);
       financingProceedsBorrowings = authorizedAdditionThisYear;
@@ -5864,12 +5972,22 @@ export function implementRepaymentScheduleIntoModel({
         // Maintain pre-rescheduling existing loan arrangement up to effective date (respecting any pre-effective repayments/additions)
         const preSchedPrin = Math.max(0, existingInput?.actualPrincipalRepayments ?? existingInput?.preEffectiveActualPrincipalRepayments ?? 0);
         exactRepayment = preSchedPrin;
-        longTermBorrowings = Math.max(0, r2(prevLT + authorizedAdditionThisYear - preSchedPrin));
+        const preYearsSpan = effAnchorYr && maxHistYear !== undefined ? Math.max(1, effAnchorYr - 1 - maxHistYear) : 1;
+        const capitalizedStep =
+          hasExplicitLowerPreResched && investmentMade > preReschedAnchorPrincipal
+            ? r2((investmentMade - preReschedAnchorPrincipal) / preYearsSpan)
+            : 0;
+        longTermBorrowings = Math.max(0, r2(prevLT + authorizedAdditionThisYear + capitalizedStep - preSchedPrin));
         exactFinanceCost = prevTotalDebt > 0 && targetLoanRate > 0 ? Math.round(prevTotalDebt * targetLoanRate) : 0;
       } else if (prevLT <= 0.01) {
         exactRepayment = 0;
         exactFinanceCost = authorizedAdditionThisYear > 0 && targetLoanRate > 0 ? Math.round(authorizedAdditionThisYear * targetLoanRate) : 0;
         longTermBorrowings = authorizedAdditionThisYear;
+      } else if (inIntraScheduleMoratorium) {
+        // Moratorium / pause year between active schedule years: carry forward balance cleanly without distorting remaining amortization
+        exactRepayment = 0;
+        longTermBorrowings = r2(prevLT + authorizedAdditionThisYear);
+        exactFinanceCost = prevTotalDebt > 0 && targetLoanRate > 0 ? Math.round(prevTotalDebt * targetLoanRate) : 0;
       } else if (isAfterScheduleEnd) {
         // Strictly preserve unamortized residual balance without inventing unscheduled repayments or forcing zero
         exactRepayment = 0;
@@ -6131,9 +6249,10 @@ export function implementRepaymentScheduleIntoModel({
       loanOpeningBalance: !prevYear ? prevLT : existingInput?.loanOpeningBalance,
       actualAdditionalDisbursements: !isProjected ? financingProceedsBorrowings : existingInput?.actualAdditionalDisbursements,
       actualPrincipalRepayments: !isProjected && !(sched && !isBeforeEffectiveYear) ? exactRepayment : existingInput?.actualPrincipalRepayments,
+      preEffectiveFinanceCost: preEffFinValue,
       isScheduleLocked: Boolean(sched && !isBeforeEffectiveYear),
-      schedulePrincipalLocked: sched && !isBeforeEffectiveYear ? sched.totalPrincipal : undefined,
-      scheduleFinanceCostLocked: sched && !isBeforeEffectiveYear ? sched.totalProfit : undefined,
+      schedulePrincipalLocked: sched && !isBeforeEffectiveYear ? r2(sched.totalPrincipal + preEffPrinValue) : undefined,
+      scheduleFinanceCostLocked: sched && !isBeforeEffectiveYear ? r2(sched.totalProfit + (preEffFinValue ?? 0)) : undefined,
     };
   };
 
@@ -6238,6 +6357,7 @@ export function implementRepaymentScheduleIntoModel({
     customProjectedOverrides: updatedProjOverrides,
     assumptions: {
       ...assumptions,
+      loanInterestRatePct: r2(resolvedApplicableRatePct),
       historicalYearsCount: histYears.length,
       selectedHistoricalYears: histYears,
       selectedProjectedYears: projYears,
@@ -6448,6 +6568,43 @@ export function computeComprehensiveLoanIntegration(params: {
       verificationOverrides?.verifiedRescheduledPrincipalOverride === undefined
   );
 
+  const rateFromUser = verificationOverrides?.applicableInterestRatePct;
+  const rateFromHeader = parsedSchedule?.metadata?.annualProfitRatePct;
+  const rateFromImplied = parsedSchedule?.metadata?.impliedAnnualProfitRatePct;
+  const applicableInterestRatePct = r2(
+    rateFromUser ?? rateFromHeader ?? rateFromImplied ?? assumptions.loanInterestRatePct ?? 15.5
+  );
+  const interestRateSource: ReschedulingDateReconciliation['interestRateSource'] =
+    rateFromUser !== undefined
+      ? 'user_override'
+      : rateFromHeader !== undefined
+      ? 'schedule_header'
+      : rateFromImplied !== undefined
+      ? 'schedule_implied'
+      : 'model_assumption';
+
+  const effFyBounds = effectiveFinancialYear !== undefined
+    ? getFinancialYearBounds(effectiveFinancialYear, fyEnd)
+    : undefined;
+  const isMidYearEff = Boolean(
+    effectiveDateISO && effFyBounds && effectiveDateISO > effFyBounds.fyStartDateISO
+  );
+  const preEffectiveDays =
+    isMidYearEff && effFyBounds && effectiveDateISO
+      ? Math.max(0, daysBetweenISO(effFyBounds.fyStartDateISO, effectiveDateISO))
+      : 0;
+  const fyTotalDays = effFyBounds
+    ? Math.max(1, daysBetweenISO(effFyBounds.fyStartDateISO, addDaysToISO(effFyBounds.fyEndDateISO, 1)))
+    : 365;
+  const effRollYear = effectiveFinancialYear !== undefined
+    ? rollForwardYears.find(r => r.year === effectiveFinancialYear)
+    : undefined;
+  const preReschedulingAccruedInterest = isMidYearEff
+    ? (effRollYear && effRollYear.preEffectiveFinanceCost > 0
+        ? effRollYear.preEffectiveFinanceCost
+        : r2(calculatedOutstandingPrincipal * (applicableInterestRatePct / 100) * (preEffectiveDays / fyTotalDays)))
+    : 0;
+
   const reconciliation: ReschedulingDateReconciliation = {
     effectiveDateRaw,
     effectiveDateISO,
@@ -6462,6 +6619,11 @@ export function computeComprehensiveLoanIntegration(params: {
     difference: reconciliationDifference,
     hasDiscrepancy: hasReconciliationDiscrepancy,
     userVerifiedOverride: verificationOverrides?.verifiedRescheduledPrincipalOverride !== undefined,
+    applicableInterestRatePct,
+    interestRateSource,
+    preEffectiveDays,
+    isMidYearEffective: isMidYearEff,
+    preReschedulingAccruedInterest,
   };
 
   // Final Zero-Balance Validation

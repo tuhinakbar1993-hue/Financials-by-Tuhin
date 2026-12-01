@@ -55,6 +55,7 @@ interface RepaymentScheduleStudioProps {
   onImplementRepaymentSchedule: (options: {
     autoIncludeScheduleYears: boolean;
     alignHistoricalScale: boolean;
+    alignCustomHistoricalToSchedule?: boolean;
   }) => void;
   onRevertScheduleSnapshot: () => void;
   defaultInterestRatePct?: number;
@@ -107,6 +108,7 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
   const [showInstallmentLedger, setShowInstallmentLedger] = useState(false);
   const [autoIncludeScheduleYears, setAutoIncludeScheduleYears] = useState(true);
   const [alignHistoricalScale, setAlignHistoricalScale] = useState(true);
+  const [alignCustomHistoricalToSchedule, setAlignCustomHistoricalToSchedule] = useState(false);
   const [selectedFacilityId, setSelectedFacilityId] = useState<string>('consolidated');
   const [showRollForwardPanel, setShowRollForwardPanel] = useState<boolean>(true);
   const [showChecklistPanel, setShowChecklistPanel] = useState<boolean>(false);
@@ -828,6 +830,26 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
                   {companyProfile.reportingCurrency} {fmtAmt(parsedSchedule.grandTotalDebtService)}
                 </span>
               </div>
+              <div className="flex justify-between border-b border-slate-200/70 py-0.5">
+                <span className="font-sans text-slate-600 font-semibold">Applicable Interest Rate :</span>
+                <span className="font-bold text-emerald-800">
+                  {(
+                    loanVerificationOverrides.applicableInterestRatePct ??
+                    parsedSchedule.metadata.annualProfitRatePct ??
+                    parsedSchedule.metadata.impliedAnnualProfitRatePct ??
+                    defaultInterestRatePct
+                  ).toFixed(2)}% p.a.
+                  <span className="ml-1 text-[10px] font-sans font-normal text-slate-500">
+                    ({loanVerificationOverrides.applicableInterestRatePct !== undefined
+                      ? 'Verified'
+                      : parsedSchedule.metadata.annualProfitRatePct !== undefined
+                      ? 'Header'
+                      : parsedSchedule.metadata.impliedAnnualProfitRatePct !== undefined
+                      ? `Implied · ${parsedSchedule.metadata.interestBasisDetected || 'Periodic'}`
+                      : 'Default'})
+                  </span>
+                </span>
+              </div>
             </div>
 
             {/* Pre-Effective Date Exclusion Control & Effective FY Timing Badge */}
@@ -1248,6 +1270,19 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
                 />
                 <span>Proportionately align business scale if capacity lift &gt; 1.5x</span>
               </label>
+
+              <label
+                className="inline-flex items-center gap-2 cursor-pointer"
+                title="When enabled, recalculates custom historical Long-Term Loan and Finance Cost to align directly to this schedule's Disbursement Date and applicable interest rate."
+              >
+                <input
+                  type="checkbox"
+                  checked={alignCustomHistoricalToSchedule}
+                  onChange={(e) => setAlignCustomHistoricalToSchedule(e.target.checked)}
+                  className="rounded border-slate-300 bg-white text-emerald-600 focus:ring-emerald-500"
+                />
+                <span>Align existing historical Loan &amp; Finance Cost to Disbursement Date timeline</span>
+              </label>
             </div>
 
             <button
@@ -1257,6 +1292,7 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
                 onImplementRepaymentSchedule({
                   autoIncludeScheduleYears,
                   alignHistoricalScale,
+                  alignCustomHistoricalToSchedule,
                 })
               }
               className="px-5 py-2.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white shadow-sm transition-all flex items-center justify-center gap-2 shrink-0"
@@ -1306,7 +1342,7 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 font-mono text-[11px]">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 font-mono text-[11px]">
                   <div className="bg-white border border-slate-200 rounded-lg p-2.5">
                     <div className="font-sans text-[10px] text-slate-500">Historical Opening Loan</div>
                     <div className="font-bold text-slate-900">{fmtAmt(loanIntegrationReport.reconciliation.openingPrincipalBeforeRescheduling)}</div>
@@ -1325,8 +1361,21 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
                       {fmtAmt(loanIntegrationReport.reconciliation.difference)}
                     </div>
                   </div>
+                  <div className="bg-white border border-slate-200 rounded-lg p-2.5">
+                    <div className="font-sans text-[10px] text-slate-500">
+                      Pre-Resched. Rate / Accrued Int.
+                    </div>
+                    <div className="font-bold text-amber-800">
+                      {(loanIntegrationReport.reconciliation.applicableInterestRatePct ?? defaultInterestRatePct).toFixed(2)}%
+                      {loanIntegrationReport.reconciliation.isMidYearEffective && (
+                        <span className="block text-[10px] font-normal text-slate-600">
+                          {loanIntegrationReport.reconciliation.preEffectiveDays}d: {fmtAmt(loanIntegrationReport.reconciliation.preReschedulingAccruedInterest ?? 0)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
                   {onUpdateLoanVerificationOverrides && (
-                    <div className="bg-white border border-slate-200 rounded-lg p-2.5">
+                    <div className="bg-white border border-slate-200 rounded-lg p-2.5 space-y-1">
                       <label className="font-sans text-[10px] text-slate-600 font-semibold block">Verified Opening Override</label>
                       <input
                         type="number"
@@ -1340,7 +1389,24 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
                             verifiedRescheduledPrincipalOverride: raw === '' ? undefined : Math.max(0, Number(raw) || 0),
                           });
                         }}
-                        className="mt-1 w-full bg-slate-50 border border-slate-300 rounded px-1.5 py-0.5 text-[11px] font-mono text-slate-900"
+                        className="w-full bg-slate-50 border border-slate-300 rounded px-1.5 py-0.5 text-[11px] font-mono text-slate-900"
+                      />
+                      <label className="font-sans text-[10px] text-slate-600 font-semibold block">Rate Override (% p.a.)</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        max="45"
+                        placeholder={String(loanIntegrationReport.reconciliation.applicableInterestRatePct ?? defaultInterestRatePct)}
+                        value={loanVerificationOverrides.applicableInterestRatePct ?? ''}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          onUpdateLoanVerificationOverrides({
+                            ...loanVerificationOverrides,
+                            applicableInterestRatePct: raw === '' ? undefined : Math.max(0, Math.min(45, Number(raw) || 0)),
+                          });
+                        }}
+                        className="w-full bg-slate-50 border border-slate-300 rounded px-1.5 py-0.5 text-[11px] font-mono text-slate-900"
                       />
                     </div>
                   )}

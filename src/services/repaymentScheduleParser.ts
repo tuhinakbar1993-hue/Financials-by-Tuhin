@@ -151,7 +151,8 @@ export function detectSlashDateFormat(
     let score = 0;
     const isWeekly = /week/i.test(intervalHint || '');
     const isQuarterly = /quarter/i.test(intervalHint || '');
-    const isYearly = /year|annual/i.test(intervalHint || '');
+    const isHalfYearly = /half[\s-]*year|semi[\s-]*annual|bi[\s-]*annual/i.test(intervalHint || '');
+    const isYearly = !isHalfYearly && /year|annual/i.test(intervalHint || '');
 
     for (let i = 1; i < timestamps.length; i++) {
       const diffDays = (timestamps[i] - timestamps[i - 1]) / (1000 * 60 * 60 * 24);
@@ -162,6 +163,8 @@ export function detectSlashDateFormat(
         if (diffDays >= 5 && diffDays <= 9) score += 3;
       } else if (isQuarterly) {
         if (diffDays >= 80 && diffDays <= 100) score += 3;
+      } else if (isHalfYearly) {
+        if (diffDays >= 170 && diffDays <= 195) score += 4;
       } else if (isYearly) {
         if (diffDays >= 350 && diffDays <= 380) score += 3;
       } else {
@@ -238,6 +241,111 @@ export interface RebuildScheduleOptions {
   recalculateRunningBalances?: boolean;
   recalculateRowTotals?: boolean;
   includePreEffectiveRows?: boolean;
+}
+
+function isoDayDiff(startISO: string, endISO: string): number {
+  const [sy, sm, sd] = startISO.split('-').map(Number);
+  const [ey, em, ed] = endISO.split('-').map(Number);
+  if ([sy, sm, sd, ey, em, ed].some(isNaN)) return 0;
+  const ms = Date.UTC(ey, em - 1, ed) - Date.UTC(sy, sm - 1, sd);
+  return Math.round(ms / 86400000);
+}
+
+export function inferScheduleAnnualInterestRatePct(
+  rows: RepaymentInstallmentRow[],
+  openingPrincipal: number,
+  interval?: string,
+  effectiveDateISO?: string
+): { impliedAnnualProfitRatePct?: number; interestBasisDetected?: 'Actual/360' | 'Actual/365' | 'Periodic' } {
+  const repRows = rows.filter(r => !r.isDisbursement && !r.isPreEffectiveDate);
+  if (repRows.length === 0) return {};
+
+  const normInterval = normalizeRepaymentInterval(interval);
+  const periodsPerYear =
+    normInterval === 'Quarterly'
+      ? 4
+      : normInterval === 'Half-Yearly'
+      ? 2
+      : normInterval === 'Yearly'
+      ? 1
+      : 12;
+
+  const disbRow = rows.find(r => r.isDisbursement);
+  let prevBal = disbRow && disbRow.balance > 0 ? disbRow.balance : openingPrincipal;
+  let prevDate = disbRow?.emiDateISO || effectiveDateISO || '';
+
+  const samples: { openBal: number; profit: number; days: number }[] = [];
+  for (const r of repRows) {
+    const openBal = prevBal > 0 ? prevBal : r2(r.balance + r.instPrincipal);
+    const days = prevDate && r.emiDateISO ? isoDayDiff(prevDate, r.emiDateISO) : 0;
+    if (openBal > 10 && r.instProfit > 0) {
+      samples.push({ openBal, profit: r.instProfit, days });
+    }
+    prevBal = r.balance > 0 ? r.balance : Math.max(0, r2(openBal - r.instPrincipal));
+    prevDate = r.emiDateISO;
+  }
+
+  if (samples.length === 0) return {};
+
+  // Exclude first row if gestation/broken stub (>45 days for Monthly) when enough regular rows exist
+  const regularSamples =
+    samples.length >= 4
+      ? samples.filter((s, idx) => idx > 0 && idx < samples.length - 1 && (s.days === 0 || (s.days >= 15 && s.days <= 380)))
+      : samples.filter(s => s.days === 0 || (s.days >= 15 && s.days <= 380));
+  const activeSamples = regularSamples.length > 0 ? regularSamples : samples;
+
+  const evalBasis = (
+    basis: 'Actual/360' | 'Actual/365' | 'Periodic',
+    rates: number[]
+  ): { basis: 'Actual/360' | 'Actual/365' | 'Periodic'; mean: number; cv: number } | null => {
+    const clean = rates.filter(r => Number.isFinite(r) && r > 0.05 && r <= 45);
+    if (clean.length === 0) return null;
+    const mean = clean.reduce((a, b) => a + b, 0) / clean.length;
+    if (mean <= 0) return null;
+    const maxRelDev = Math.max(...clean.map(v => Math.abs(v - mean) / mean));
+    return { basis, mean, cv: maxRelDev };
+  };
+
+  const candidates: { basis: 'Actual/360' | 'Actual/365' | 'Periodic'; mean: number; cv: number }[] = [];
+  const daySamples = activeSamples.filter(s => s.days > 0);
+  if (daySamples.length > 0) {
+    const r360 = evalBasis(
+      'Actual/360',
+      daySamples.map(s => (s.profit / s.openBal) * (360 / s.days) * 100)
+    );
+    if (r360) candidates.push(r360);
+    const r365 = evalBasis(
+      'Actual/365',
+      daySamples.map(s => (s.profit / s.openBal) * (365 / s.days) * 100)
+    );
+    if (r365) candidates.push(r365);
+  }
+  const rPeriodic = evalBasis(
+    'Periodic',
+    activeSamples.map(s => (s.profit / s.openBal) * periodsPerYear * 100)
+  );
+  if (rPeriodic) candidates.push(rPeriodic);
+
+  if (candidates.length === 0) return {};
+  const cleanlinessScore = (rate: number) => {
+    const distQuarter = Math.abs(rate - Math.round(rate * 4) / 4);
+    const distFifth = Math.abs(rate - Math.round(rate * 20) / 20);
+    return distQuarter * 2 + distFifth;
+  };
+  candidates.sort((a, b) => {
+    if (Math.abs(a.cv - b.cv) > 0.002) return a.cv - b.cv;
+    const cleanDiff = cleanlinessScore(a.mean) - cleanlinessScore(b.mean);
+    if (Math.abs(cleanDiff) > 0.01) return cleanDiff;
+    return a.cv - b.cv;
+  });
+  const best = candidates[0];
+  if (best.cv > 0.12 && activeSamples.length >= 3) {
+    return {};
+  }
+  return {
+    impliedAnnualProfitRatePct: r2(best.mean),
+    interestBasisDetected: best.basis,
+  };
 }
 
 function resolveOpeningPrincipalFromMeta(
@@ -577,6 +685,12 @@ function buildSingleFacilitySchedule(
   const lastActiveRow = includedRepRows.length > 0 ? includedRepRows[includedRepRows.length - 1] : disbRow;
   const closingBalance = lastActiveRow ? r2(lastActiveRow.balance) : openingPrincipal;
   const normalizedInterval = normalizeRepaymentInterval(facilityMeta.interval);
+  const inferredRate = inferScheduleAnnualInterestRatePct(
+    normalizedRows,
+    openingPrincipal,
+    normalizedInterval || facilityMeta.interval,
+    effectiveDateISO
+  );
 
   const enrichedMeta: RepaymentScheduleMetadata = {
     ...facilityMeta,
@@ -585,7 +699,8 @@ function buildSingleFacilitySchedule(
     interval: normalizedInterval || facilityMeta.interval,
     rescheduledPrincipal: facilityMeta.rescheduledPrincipal ?? facilityMeta.investmentMade ?? openingPrincipal,
     investmentMade: facilityMeta.investmentMade ?? facilityMeta.rescheduledPrincipal ?? openingPrincipal,
-    openingOutstandingPrincipal: facilityMeta.openingOutstandingPrincipal ?? disbRow?.balance ?? undefined,
+    openingOutstandingPrincipal:
+      facilityMeta.openingOutstandingPrincipal ?? (disbRow && disbRow.balance > 0 ? disbRow.balance : undefined),
     effectiveDate: facilityMeta.effectiveDate ?? facilityMeta.disbursementDate ?? disbRow?.emiDateRaw,
     effectiveDateISO,
     disbursementDate: facilityMeta.disbursementDate ?? facilityMeta.effectiveDate ?? disbRow?.emiDateRaw,
@@ -598,6 +713,9 @@ function buildSingleFacilitySchedule(
     numberOfInstallments: facilityMeta.numberOfInstallments ?? includedRepRows.length,
     gestationPeriod: facilityMeta.gestationPeriod ?? '0 Days',
     lastInstallmentMinimized: facilityMeta.lastInstallmentMinimized ?? 'No',
+    annualProfitRatePct: facilityMeta.annualProfitRatePct,
+    impliedAnnualProfitRatePct: inferredRate.impliedAnnualProfitRatePct,
+    interestBasisDetected: inferredRate.interestBasisDetected,
     dateFormatDetected: effectiveFmt,
   };
 
@@ -908,6 +1026,9 @@ export function rebuildScheduleSummaries(
       numberOfInstallments: metadata.numberOfInstallments ?? includedRepRows.length,
       gestationPeriod: metadata.gestationPeriod ?? '0 Days',
       lastInstallmentMinimized: metadata.lastInstallmentMinimized ?? 'No',
+      annualProfitRatePct: metadata.annualProfitRatePct ?? primaryMeta.annualProfitRatePct,
+      impliedAnnualProfitRatePct: metadata.impliedAnnualProfitRatePct ?? primaryMeta.impliedAnnualProfitRatePct,
+      interestBasisDetected: metadata.interestBasisDetected ?? primaryMeta.interestBasisDetected,
       dateFormatDetected: effectiveFmt,
     },
     rows: allNormalizedRows,
@@ -965,6 +1086,9 @@ export function applyScheduleMetadataCorrections(
       : {}),
     ...(corrections.expiryDateRaw !== undefined ? { expiryDate: corrections.expiryDateRaw || undefined } : {}),
     ...(corrections.interval !== undefined ? { interval: normalizeRepaymentInterval(corrections.interval) } : {}),
+    ...(corrections.applicableInterestRatePct !== undefined
+      ? { annualProfitRatePct: corrections.applicableInterestRatePct }
+      : {}),
   };
 
   const includePre =
@@ -1200,6 +1324,13 @@ function extractFacilityHeaderMetadata(lineJoined: string) {
   if (expM) out.expiryDate = expM[1].trim();
   const minM = lineJoined.match(/last\s*installment\s*size\s*minimized\s*:?\s*(yes|no)/i);
   if (minM) out.lastInstallmentMinimized = minM[1];
+  const rateM = lineJoined.match(/(?:interest\s*rate|profit\s*rate|rate\s*of\s*(?:interest|profit)|markup\s*rate|annual\s*(?:interest|profit)\s*rate|applicable\s*(?:interest|profit)\s*rate)\s*(?:\(%\s*(?:p\.?a\.?)?\)|%)?\s*:?\s*(\d{1,2}(?:\.\d{1,4})?)\s*%?/i);
+  if (rateM) {
+    const rateVal = Number(rateM[1]);
+    if (Number.isFinite(rateVal) && rateVal > 0 && rateVal <= 45) {
+      out.annualProfitRatePct = rateVal;
+    }
+  }
   const facM = lineJoined.match(/(?:facility\s*(?:name|id)?|loan\s*account|term\s*loan)\s*(?:#|no\.?|:)?\s*([A-Za-z0-9\-\/\s]{2,40})/i);
   if (facM && !/repayment|schedule|date|principal|profit/i.test(facM[1])) {
     out.facilityName = facM[1].trim();
@@ -1243,6 +1374,7 @@ function parseRowsFromStringMatrix(
   let metaFirstDate = metadataBase.firstInstallmentDate;
   let metaExpiryDate = metadataBase.expiryDate;
   let metaLastMin = metadataBase.lastInstallmentMinimized;
+  let metaAnnualRate = metadataBase.annualProfitRatePct;
   let statedTotalPrincipal = metadataBase.statedTotalPrincipal;
   let statedTotalProfit = metadataBase.statedTotalProfit;
 
@@ -1321,6 +1453,9 @@ function parseRowsFromStringMatrix(
     if (parsedMeta.firstInstallmentDate && !metaFirstDate) metaFirstDate = parsedMeta.firstInstallmentDate;
     if (parsedMeta.expiryDate && !metaExpiryDate) metaExpiryDate = parsedMeta.expiryDate;
     if (parsedMeta.lastInstallmentMinimized && !metaLastMin) metaLastMin = parsedMeta.lastInstallmentMinimized;
+    if (parsedMeta.annualProfitRatePct !== undefined && metaAnnualRate === undefined) {
+      metaAnnualRate = parsedMeta.annualProfitRatePct;
+    }
     if (parsedMeta.facilityName && !currentFacilityHasRows && currentFacilityName === 'Facility 1') {
       currentFacilityName = parsedMeta.facilityName;
     }
@@ -1384,6 +1519,13 @@ function parseRowsFromStringMatrix(
       );
       if (dateCellIdx !== -1) {
         const numsAfter = row.slice(dateCellIdx + 1).map(c => parseScheduleNumber(c));
+        const labelBefore = row.slice(0, dateCellIdx).join(' ').trim();
+        const isHeaderMetadataDateRow =
+          numsAfter.length === 0 &&
+          /(?:disbursement|effective|rescheduling|1st\s*installment|first\s*installment|commencement|expiry|maturity)\s*date/i.test(
+            labelBefore
+          );
+        if (isHeaderMetadataDateRow) continue;
         const eventType = dateCellIdx > 0 ? row[0].trim() : `Repayment ${rawRowsToParse.length + 1}`;
         const isDisb = /disburs|effective/i.test(eventType);
         const instPrincipal = isDisb ? 0 : numsAfter[0] ?? 0;
@@ -1457,6 +1599,7 @@ function parseRowsFromStringMatrix(
       firstInstallmentDate: metaFirstDate,
       expiryDate: metaExpiryDate,
       lastInstallmentMinimized: metaLastMin,
+      annualProfitRatePct: metaAnnualRate,
       statedTotalPrincipal: facilityCounter > 1 ? undefined : statedTotalPrincipal,
       statedTotalProfit: facilityCounter > 1 ? undefined : statedTotalProfit,
       dateFormatDetected: detectedDateFmt,
@@ -1498,6 +1641,7 @@ export async function parseRepaymentSchedulePDF(
   let metaExpiryDate: string | undefined;
   let metaLastMin: string | undefined;
   let metaPreparedByNote: string | undefined;
+  let metaAnnualRate: number | undefined;
   let statedTotalPrincipal: number | undefined;
   let statedTotalProfit: number | undefined;
 
@@ -1543,6 +1687,7 @@ export async function parseRepaymentSchedulePDF(
       if (parsedMeta.firstInstallmentDate) metaFirstDate = parsedMeta.firstInstallmentDate;
       if (parsedMeta.expiryDate) metaExpiryDate = parsedMeta.expiryDate;
       if (parsedMeta.lastInstallmentMinimized) metaLastMin = parsedMeta.lastInstallmentMinimized;
+      if (parsedMeta.annualProfitRatePct !== undefined) metaAnnualRate = parsedMeta.annualProfitRatePct;
       if (/Prepared\s*By\s*:/i.test(lineJoined)) {
         metaPreparedByNote = lineJoined.trim();
       }
@@ -1641,6 +1786,7 @@ export async function parseRepaymentSchedulePDF(
       expiryDate: metaExpiryDate,
       lastInstallmentMinimized: metaLastMin,
       preparedByNote: metaPreparedByNote,
+      annualProfitRatePct: metaAnnualRate,
       statedTotalPrincipal,
       statedTotalProfit,
     },
@@ -1746,6 +1892,7 @@ export async function parseRepaymentScheduleSpreadsheet(
       firstInstallmentDate: sheetParsedList[0].metadata.firstInstallmentDate,
       expiryDate: sheetParsedList[sheetParsedList.length - 1].metadata.expiryDate,
       interval: sheetParsedList[0].metadata.interval,
+      annualProfitRatePct: sheetParsedList[0].metadata.annualProfitRatePct,
       dateFormatDetected: sheetParsedList[0].metadata.dateFormatDetected,
       uploadedAt: new Date().toISOString(),
     },
@@ -1895,6 +2042,7 @@ export async function parseRepaymentScheduleViaServerAI(
       firstInstallmentDate: payload.firstInstallmentDate,
       expiryDate: payload.expiryDate,
       lastInstallmentMinimized: payload.lastInstallmentMinimized,
+      annualProfitRatePct: payload.annualProfitRatePct !== undefined ? parseScheduleNumber(payload.annualProfitRatePct) : undefined,
       statedTotalPrincipal: payload.statedTotalPrincipal ? parseScheduleNumber(payload.statedTotalPrincipal) : undefined,
       statedTotalProfit: payload.statedTotalProfit ? parseScheduleNumber(payload.statedTotalProfit) : undefined,
       dateFormatDetected: detectedFmt,
