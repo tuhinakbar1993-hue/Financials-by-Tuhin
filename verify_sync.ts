@@ -821,10 +821,12 @@ const ltProj = engine.buildProjectedFormatData(ltModifiedInputs, ltInc, ltBs, lt
 const ltNotes = engine.generateNotesToFinancialStatements(decProfile, ltModifiedInputs.map(y => y.year), ltInc, ltBs, ltCf, ltFa);
 const ltQuantNotes = engine.buildProjectedQuantNoteRows(ltProj);
 assert.equal(ltBs.find(b => b.year === 2024)!.longTermBorrowings, 1234567, 'Historical 2024 Long-Term Borrowings must reflect custom user input');
-assert.equal(ltBs.find(b => b.year === 2027)!.longTermBorrowings, 0, 'Projected 2027 Long-Term Borrowings must reflect zero custom input');
-assert.equal(ltProj.find(p => p.year === 2027)!.longTermLoan, 0, 'Projected Format 2027 longTermLoan must reflect 0');
+const lt2027Bs = ltBs.find(b => b.year === 2027)!;
+assert.equal(lt2027Bs.longTermBorrowings, 3884, 'Projected 2027 Long-Term Borrowings must equal 0 input + 3884 reclassified non-current liability');
+assert.equal(lt2027Bs.totalNonCurrentLiabilities, 3884, 'Projected 2027 Total Non-Current Liabilities must remain unchanged (3884)');
+assert.equal(ltProj.find(p => p.year === 2027)!.longTermLoan, 3884, 'Projected Format 2027 longTermLoan must match reclassified BS LT Borrowings (3884)');
 const ltNote7Idx = ltProj.findIndex(p => p.year === 2027);
-assert.equal(ltQuantNotes.find(r => r.noteNo === '7.00')!.values[ltNote7Idx], 0, 'Projected Quant Note 7.00 must match user-edited LT borrowings');
+assert.equal(ltQuantNotes.find(r => r.noteNo === '7.00')!.values[ltNote7Idx], 3884, 'Projected Quant Note 7.00 must match reclassified LT borrowings');
 ltBs.forEach(b => assert(Math.abs(b.balanceCheck) < 0.05, `LT-edited BS unbalanced in ${b.year}: ${b.balanceCheck}`));
 ltCf.forEach(c => assert.equal(c.reconciliationStatus, 'RECONCILED', `LT-edited CF unreconciled in ${c.year}`));
 assert(ltNotes.length > 0, 'Notes generation succeeded after LT borrowings edit');
@@ -2374,10 +2376,234 @@ assert(gestRes.customProjectedOverrides[2026].financeCost > 50000, 'Gestation FY
 assert.equal(gestRes.customProjectedOverrides[2026].longTermBorrowings, 600000, 'Gestation FY 2026 closing LT must equal 600,000');
 assert.equal(gestRes.customProjectedOverrides[2028].longTermBorrowings, 0, 'Final FY 2028 LT must be NIL (0)');
 
+// ============================================================================
+// 14. INVESTMENT MADE INCORPORATION, GRADUAL PROJECTED LOAN REDUCTION & FINAL-YEAR NIL VERIFICATION
+// ============================================================================
+pdfHookActive = true;
+
+// (A) Parse 'Investment Made:' with currency prefix & parenthetical unit cleanly
+const invMadeScheduleText = [
+  'Investment Made (BDT) : Tk. 15,00,000.00',
+  'Interest Rate : 11.50%',
+  'Interval : Half-Yearly',
+  'Disbursement Date : 01/01/2026',
+  '1st Installment Date : 01/07/2026',
+  'Expiry Date : 01/07/2028',
+  'Event Type\tEMI Date\tInst. Principal\tInst. Profit\tBalance\tTotal',
+  'Installment\t01/07/2026\t250000\t86250\t1250000\t336250',
+  'Installment\t01/01/2027\t250000\t71875\t1000000\t321875',
+  'Installment\t01/07/2027\t250000\t57500\t750000\t307500',
+  'Installment\t01/01/2028\t375000\t43125\t375000\t418125',
+  'Installment\t01/07/2028\t375000\t21562.50\t0\t396562.50',
+].join('\n');
+
+const invMadeSched = parserMod.parseRepaymentScheduleText(
+  invMadeScheduleText,
+  'December 31',
+  [2023, 2024, 2025, 2026, 2027, 2028, 2029, 2030],
+  'Investment_Made_Schedule.txt'
+);
+assert.equal(invMadeSched.metadata.investmentMade, 1500000, 'Parser must extract exact Investment Made (1,500,000)');
+assert.equal(invMadeSched.grandTotalPrincipal, 1500000, 'Schedule total Inst. Principal must equal 1,500,000');
+
+const invMadeRes = engine.implementRepaymentScheduleIntoModel({
+  schedule: invMadeSched,
+  historicalYearsStore: Object.fromEntries(engine.INITIAL_HISTORICAL_INPUTS.map(h => [h.year, h])),
+  customProjectedOverrides: {},
+  assumptions: {
+    ...engine.DEFAULT_PROJECTION_ASSUMPTIONS,
+    selectedProjectedYears: [2026, 2027, 2028, 2029, 2030],
+    projectedYearsCount: 5,
+  },
+  financialYearEnd: 'December 31',
+  autoIncludeScheduleYears: true,
+  alignHistoricalScale: true,
+});
+
+const invOrdered = [
+  ...invMadeRes.assumptions.selectedHistoricalYears!.map(y => invMadeRes.historicalYearsStore[y]),
+  ...invMadeRes.assumptions.selectedProjectedYears!.map(y => invMadeRes.customProjectedOverrides[y]),
+];
+const invFa = engine.calculateScheduleOfFixedAssets(invOrdered);
+const invInc = engine.calculateIncomeStatement(invOrdered, invFa);
+const invCf = engine.calculateCashFlowStatement(invOrdered, invInc, invFa);
+const invEq = engine.calculateEquityStatement(invOrdered, invInc);
+const invBs = engine.calculateBalanceSheet(invOrdered, invEq, invFa, invCf, undefined, invInc);
+const invProj = engine.buildProjectedFormatData(invOrdered, invInc, invBs, invCf, invEq, invFa);
+const invProjAsc = [...invProj].sort((a, b) => a.year - b.year);
+
+// Verify exact opening = Investment Made (1,500,000), gradual annual deductions, and NIL (0) closing in final year
+assert.equal(invProjAsc[0].note7LoanOpening, 1500000, 'First projected year opening loan must equal exact Investment Made (1,500,000)');
+assert.equal(invProjAsc[0].note7LoanRepaid, 250000, '2026 principal repayment must equal 250,000');
+assert.equal(invProjAsc[0].longTermLoan, 1250000, '2026 closing Long Term Loan must equal 1,500,000 - 250,000 = 1,250,000');
+assert.equal(invProjAsc[1].note7LoanOpening, 1250000, '2027 opening loan must equal 2026 closing (1,250,000)');
+assert.equal(invProjAsc[1].note7LoanRepaid, 500000, '2027 principal repayment must equal 500,000');
+assert.equal(invProjAsc[1].longTermLoan, 750000, '2027 closing Long Term Loan must equal 1,250,000 - 500,000 = 750,000');
+assert.equal(invProjAsc[2].note7LoanOpening, 750000, '2028 opening loan must equal 2027 closing (750,000)');
+assert.equal(invProjAsc[2].note7LoanRepaid, 750000, '2028 principal repayment must equal 750,000');
+assert.equal(invProjAsc[2].longTermLoan, 0, '2028 closing Long Term Loan must become NIL (0)');
+assert.equal(invProjAsc[invProjAsc.length - 1].longTermLoan, 0, 'Final projected year Long Term Loan must remain NIL (0)');
+assert(invBs.every(b => Math.abs(b.balanceCheck) < 0.01), 'Every BS year with Investment Made loan adjustment must balance 0.00');
+assert(invCf.every(c => c.reconciliationStatus === 'RECONCILED'), 'Every CF year with Investment Made loan adjustment must reconcile');
+
+// (B) Cumulative post-effective authorized additions continuity across multiple schedule years
+const cumAddRes = engine.implementRepaymentScheduleIntoModel({
+  schedule: invMadeSched,
+  historicalYearsStore: Object.fromEntries(engine.INITIAL_HISTORICAL_INPUTS.map(h => [h.year, h])),
+  customProjectedOverrides: {},
+  assumptions: {
+    ...engine.DEFAULT_PROJECTION_ASSUMPTIONS,
+    selectedProjectedYears: [2026, 2027, 2028],
+    projectedYearsCount: 3,
+  },
+  verificationOverrides: {
+    authorizedAdditionalBorrowingsByYear: { 2027: 100000 },
+  },
+  financialYearEnd: 'December 31',
+  autoIncludeScheduleYears: true,
+  alignHistoricalScale: false,
+});
+assert.equal(cumAddRes.customProjectedOverrides[2027].longTermBorrowings, 850000, '2027 LT Loan must reflect sched closing 750k + authorized addition 100k');
+assert.equal(cumAddRes.customProjectedOverrides[2028].longTermBorrowings, 100000, '2028 LT Loan must preserve cumulative authorized addition 100k rather than dropping it');
+
+// ============================================================================
+// 15. RECLASSIFICATION OF OTHER NON-CURRENT LIABILITIES INTO LONG TERM LOAN
+// ============================================================================
+// (A) Complete removal from statement configuration defaults & override map & persisted config sanitization
+assert(
+  !engine.DEFAULT_STATEMENT_CONFIG_ITEMS.some(i => i.id === 'bs_otherNonCurrentLiabilities' || /Other Non-Current Liabilities/i.test(i.label)),
+  'DEFAULT_STATEMENT_CONFIG_ITEMS must not contain Other Non-Current Liabilities'
+);
+assert(
+  !Object.prototype.hasOwnProperty.call(engine.STATEMENT_CONFIG_TO_OVERRIDE_KEY, 'bs_otherNonCurrentLiabilities'),
+  'STATEMENT_CONFIG_TO_OVERRIDE_KEY must not contain bs_otherNonCurrentLiabilities'
+);
+const legacySanitizedCfg = engine.mergeSavedStatementConfigWithDefaults([
+  ...engine.DEFAULT_STATEMENT_CONFIG_ITEMS,
+  {
+    id: 'bs_otherNonCurrentLiabilities',
+    statement: 'balanceSheet',
+    section: 'Non-Current Liabilities',
+    label: 'Other Non-Current Liabilities',
+    isMandatory: false,
+    isVisible: true,
+    order: 14,
+  },
+]);
+assert(
+  !legacySanitizedCfg.some(i => i.id === 'bs_otherNonCurrentLiabilities'),
+  'mergeSavedStatementConfigWithDefaults must strip legacy bs_otherNonCurrentLiabilities'
+);
+
+// (B) Year-wise reclassification into Long-Term Loan across both Previous & Projected statements
+// Create a model with high Fixed Assets across both historical and projected years so rawNonCurrentGap < 0
+const reclassHist = engine.INITIAL_HISTORICAL_INPUTS.map(h => ({
+  ...h,
+  fixedAssetsGross: h.fixedAssetsGross * 4,
+}));
+const reclassProjAssumptions: typeof engine.DEFAULT_PROJECTION_ASSUMPTIONS = {
+  ...engine.DEFAULT_PROJECTION_ASSUMPTIONS,
+  selectedProjectedYears: [2026, 2027, 2028],
+  projectedYearsCount: 3,
+};
+const reclassProj = engine.generateProjectedYears(reclassHist[reclassHist.length - 1], reclassProjAssumptions).map(p => ({
+  ...p,
+  fixedAssetsGross: p.fixedAssetsGross * 4,
+}));
+const reclassOrdered = [...reclassHist, ...reclassProj];
+const rcFa = engine.calculateScheduleOfFixedAssets(reclassOrdered);
+const rcInc = engine.calculateIncomeStatement(reclassOrdered, rcFa);
+const rcCf = engine.calculateCashFlowStatement(reclassOrdered, rcInc, rcFa);
+const rcEq = engine.calculateEquityStatement(reclassOrdered, rcInc);
+const rcBs = engine.calculateBalanceSheet(reclassOrdered, rcEq, rcFa, rcCf, undefined, rcInc);
+const rcPrev = engine.buildPreviousFormatData(reclassOrdered, rcInc, rcBs, rcCf, rcEq, rcFa);
+const rcProjFmt = engine.buildProjectedFormatData(reclassOrdered, rcInc, rcBs, rcCf, rcEq, rcFa);
+const rcNotes = engine.generateNotesToFinancialStatements(
+  engine.INITIAL_COMPANY_PROFILE,
+  reclassOrdered.map(y => y.year),
+  rcInc,
+  rcBs,
+  rcCf,
+  rcFa
+);
+
+assert.equal(rcBs.length, 6, 'Reclassification model must cover 3 historical + 3 projected years');
+rcBs.forEach((b, idx) => {
+  const inp = reclassOrdered[idx];
+  const eq = rcEq[idx];
+  const fa = rcFa[idx];
+  const cf = rcCf[idx];
+  const expectedAssetSumBeforePlug = cf.closingCashCalculated + inp.tradeReceivables + inp.otherReceivables + inp.closingInventory + inp.otherCurrentAssets + fa.totalNetBookValue + inp.intangibleAssets;
+  const expectedBaseLiabEqBeforePlug = b.totalCurrentLiabilities + inp.longTermBorrowings + (eq.closingShareCapital + eq.closingRetainedEarnings + eq.closingReserves);
+  const expectedGap = Math.round((expectedBaseLiabEqBeforePlug - expectedAssetSumBeforePlug) * 100) / 100;
+  assert(expectedGap < 0, `Year ${b.year} should trigger negative non-current gap for reclassification test, got ${expectedGap}`);
+  const expectedReclassified = Math.abs(expectedGap);
+  const expectedTotalLT = Math.round((inp.longTermBorrowings + expectedReclassified) * 100) / 100;
+  assert(
+    Math.abs(b.longTermBorrowings - expectedTotalLT) < 0.01,
+    `Year ${b.year} BS Long-Term Borrowings (${b.longTermBorrowings}) must equal original LT (${inp.longTermBorrowings}) + reclassified ONCL (${expectedReclassified}) = ${expectedTotalLT}`
+  );
+  assert(
+    Math.abs(b.totalNonCurrentLiabilities - b.longTermBorrowings) < 0.01,
+    `Year ${b.year} Total Non-Current Liabilities must equal reclassified Long-Term Borrowings`
+  );
+  assert(
+    Math.abs(b.totalLiabilities - (b.totalCurrentLiabilities + expectedTotalLT)) < 0.01,
+    `Year ${b.year} Total Liabilities must remain strictly unchanged`
+  );
+  assert(Math.abs(b.balanceCheck) < 0.01, `Year ${b.year} BS must balance 0.00 after reclassification`);
+  assert(!('otherNonCurrentLiabilities' in b), `Year ${b.year} BalanceSheetYear must not expose otherNonCurrentLiabilities`);
+});
+
+rcPrev.forEach(p => {
+  const bsYr = rcBs.find(b => b.year === p.year)!;
+  assert.equal(p.longTermLoan, bsYr.longTermBorrowings, `Previous Format ${p.year} Long Term Loan must match reclassified BS LT Borrowings`);
+  assert(!('otherNonCurrentLiabilities' in p), `Previous Format ${p.year} must not expose otherNonCurrentLiabilities`);
+});
+rcProjFmt.forEach(p => {
+  const bsYr = rcBs.find(b => b.year === p.year)!;
+  assert.equal(p.longTermLoan, bsYr.longTermBorrowings, `Projected Format ${p.year} Long Term Loan must match reclassified BS LT Borrowings`);
+  assert(!('otherNonCurrentLiabilities' in p), `Projected Format ${p.year} must not expose otherNonCurrentLiabilities`);
+});
+
+// Verify exports (Excel, Word, PDF builders & workbooks) omit 'Other Non-Current Liabilities' completely
+const rcSyncBsRows = exportsMod.buildSyncBalanceTextRows(rcBs);
+assert(!rcSyncBsRows.some(r => /Other Non-Current Liabilities/i.test(String(r[0]))), 'Section 76 BS export rows must not contain Other Non-Current Liabilities');
+const rcPrevText = exportsMod.buildPreviousTextTables(rcPrev);
+assert(!rcPrevText.bsRows.some(r => /Other Non-Current Liabilities/i.test(String(r[0]))), 'Previous Word/PDF BS rows must not contain Other Non-Current Liabilities');
+const rcProjText = exportsMod.buildProjectedTextTables(rcProjFmt);
+assert(!rcProjText.bsRows.some(r => /Other Non-Current Liabilities/i.test(String(r[0]))), 'Projected Word/PDF BS rows must not contain Other Non-Current Liabilities');
+
+capturedWorkbooks.length = 0;
+exportsMod.clearCapturedDocxExportsForTest();
+exportsMod.exportCompletePackageExcel(engine.INITIAL_COMPANY_PROFILE, rcInc, rcBs, rcCf, rcEq, rcFa, rcNotes, 'reclass_complete.xlsx');
+exportsMod.exportPreviousFinancialsExcel(engine.INITIAL_COMPANY_PROFILE, rcPrev, rcNotes, 'reclass_previous.xlsx');
+exportsMod.exportProjectedFinancialsExcel(engine.INITIAL_COMPANY_PROFILE, rcProjFmt, 'reclass_projected.xlsx');
+assert.equal(capturedWorkbooks.length, 3, 'Expected 3 Excel workbooks for reclassification check');
+for (const { filename, wb } of capturedWorkbooks) {
+  validateFormulaCells(wb);
+  for (const sheetName of wb.SheetNames) {
+    const ws = wb.Sheets[sheetName];
+    const aoa = xlsxCjs.utils.sheet_to_json(ws, { header: 1, defval: '' }) as unknown[][];
+    const hasOldLine = aoa.some(row => row.some(cell => /Other Non-Current Liabilities/i.test(String(cell))));
+    assert(!hasOldLine, `Excel ${filename} sheet "${sheetName}" must not contain Other Non-Current Liabilities`);
+  }
+}
+
+await exportsMod.exportCompletePackageWord(engine.INITIAL_COMPANY_PROFILE, rcInc, rcBs, rcCf, rcEq, rcFa, rcNotes, 'reclass_complete.docx');
+await exportsMod.exportPreviousFinancialsWord(engine.INITIAL_COMPANY_PROFILE, rcPrev, rcNotes, 'reclass_previous.docx');
+await exportsMod.exportProjectedFinancialsWord(engine.INITIAL_COMPANY_PROFILE, rcProjFmt, 'reclass_projected.docx');
+const rcDocx = exportsMod.getCapturedDocxExportsForTest();
+assert.equal(rcDocx.length, 3, 'Expected 3 Word documents for reclassification check');
+exportsMod.exportCompletePackagePdf(engine.INITIAL_COMPANY_PROFILE, rcInc, rcBs, rcCf, rcEq, rcFa, rcNotes, 'reclass_complete.pdf');
+exportsMod.exportPreviousFinancialsPdf(engine.INITIAL_COMPANY_PROFILE, rcPrev, rcNotes, 'reclass_previous.pdf');
+exportsMod.exportProjectedFinancialsPdf(engine.INITIAL_COMPANY_PROFILE, rcProjFmt, 'reclass_projected.pdf');
+
 pdfHookActive = false;
 xlsxCjs.writeFile = origWriteFile;
 
 console.log('ALL VERIFICATION CHECKS PASSED! Workbooks:', capturedWorkbooks.map(c => c.filename), 'Docx:', s12Docx.map(d => `${d.filename}(${d.size}B)`));
+
 
 
 

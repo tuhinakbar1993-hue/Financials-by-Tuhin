@@ -148,6 +148,15 @@ export default function App() {
   const [lastImplementationResult, setLastImplementationResult] = useState<ImplementScheduleResult | null>(null);
   const [openScheduleStudio, setOpenScheduleStudio] = useState<boolean>(false);
   const [loanVerificationOverrides, setLoanVerificationOverrides] = useState<LoanUserVerificationOverrides>({});
+  const [scheduleImplOptions, setScheduleImplOptions] = useState<{
+    autoIncludeScheduleYears: boolean;
+    alignHistoricalScale: boolean;
+    alignCustomHistoricalToSchedule: boolean;
+  }>({
+    autoIncludeScheduleYears: true,
+    alignHistoricalScale: true,
+    alignCustomHistoricalToSchedule: false,
+  });
 
   // Chartered Accountancy Audit & Instant Rectification State
   const [rectificationSnapshot, setRectificationSnapshot] = useState<InstantRectificationSnapshot | null>(null);
@@ -426,6 +435,42 @@ export default function App() {
     }
   }, [companyProfile.financialYearEnd, modelYearsKey, parsedSchedule]);
 
+  const unlockYearDataRecord = useCallback((rec: Record<number, YearDataInput>): Record<number, YearDataInput> => {
+    const out: Record<number, YearDataInput> = {};
+    for (const [k, item] of Object.entries(rec)) {
+      out[Number(k)] = {
+        ...item,
+        isScheduleLocked: false,
+        schedulePrincipalLocked: undefined,
+        scheduleFinanceCostLocked: undefined,
+      };
+    }
+    return out;
+  }, []);
+
+  const clearCellOverridesForYears = useCallback((yearsToClear: number[]) => {
+    if (yearsToClear.length === 0) return;
+    const coveredSet = new Set(yearsToClear);
+    setCellOverrides(prev => {
+      let changed = false;
+      const next: StatementCellOverrides = {};
+      for (const [k, yrMap] of Object.entries(prev)) {
+        const filteredYrMap: Record<number, number> = {};
+        for (const [yrStr, val] of Object.entries(yrMap)) {
+          if (!coveredSet.has(Number(yrStr))) {
+            filteredYrMap[Number(yrStr)] = val;
+          } else {
+            changed = true;
+          }
+        }
+        if (Object.keys(filteredYrMap).length > 0) {
+          next[k] = filteredYrMap;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+
   // Switch Financial Year-End ('June 30' | 'December 31') and re-sync implemented schedule if needed
   const syncRepaymentScheduleForFyEnd = useCallback(
     (nextFyEnd: FinancialYearEndOption) => {
@@ -442,26 +487,14 @@ export default function App() {
       setParsedSchedule(rebuilt);
 
       if (isScheduleImplemented && rebuilt.isValid) {
-        const unlockRecord = (rec: Record<number, YearDataInput>) => {
-          const out: Record<number, YearDataInput> = {};
-          for (const [k, item] of Object.entries(rec)) {
-            out[Number(k)] = {
-              ...item,
-              isScheduleLocked: false,
-              schedulePrincipalLocked: undefined,
-              scheduleFinanceCostLocked: undefined,
-            };
-          }
-          return out;
-        };
-
         const res = implementRepaymentScheduleIntoModel({
           schedule: rebuilt,
-          historicalYearsStore: unlockRecord(historicalYearsStore),
-          customProjectedOverrides: unlockRecord(customProjectedOverrides),
+          historicalYearsStore: unlockYearDataRecord(historicalYearsStore),
+          customProjectedOverrides: unlockYearDataRecord(customProjectedOverrides),
           assumptions,
-          autoIncludeScheduleYears: true,
-          alignHistoricalScale: false,
+          autoIncludeScheduleYears: scheduleImplOptions.autoIncludeScheduleYears,
+          alignHistoricalScale: scheduleImplOptions.alignHistoricalScale,
+          alignCustomHistoricalToSchedule: scheduleImplOptions.alignCustomHistoricalToSchedule,
           verificationOverrides: loanVerificationOverrides,
           financialYearEnd: nextFyEnd,
         });
@@ -469,23 +502,7 @@ export default function App() {
         setCustomProjectedOverrides(res.customProjectedOverrides);
         setAssumptions(res.assumptions);
         setLastImplementationResult(res);
-
-        const coveredSet = new Set(res.coveredYears);
-        setCellOverrides(prev => {
-          const next: StatementCellOverrides = {};
-          for (const [k, yrMap] of Object.entries(prev)) {
-            const filteredYrMap: Record<number, number> = {};
-            for (const [yrStr, val] of Object.entries(yrMap)) {
-              if (!coveredSet.has(Number(yrStr))) {
-                filteredYrMap[Number(yrStr)] = val;
-              }
-            }
-            if (Object.keys(filteredYrMap).length > 0) {
-              next[k] = filteredYrMap;
-            }
-          }
-          return next;
-        });
+        clearCellOverridesForYears(res.coveredYears);
       }
     },
     [
@@ -496,6 +513,9 @@ export default function App() {
       customProjectedOverrides,
       assumptions,
       loanVerificationOverrides,
+      scheduleImplOptions,
+      unlockYearDataRecord,
+      clearCellOverridesForYears,
     ]
   );
 
@@ -521,7 +541,7 @@ export default function App() {
     [companyProfile.financialYearEnd, syncRepaymentScheduleForFyEnd]
   );
 
-  // Unified Assumptions Updater (keeps Horizon slider & selectedProjectedYears synchronized)
+  // Unified Assumptions Updater (keeps Horizon slider, selectedProjectedYears & uploaded Repayment Schedule dynamically synchronized)
   const handleUpdateAssumptions = (updated: ProjectionAssumptions) => {
     const countChanged = updated.projectedYearsCount !== assumptions.projectedYearsCount;
     const sameProjArray = updated.selectedProjectedYears === assumptions.selectedProjectedYears;
@@ -544,11 +564,69 @@ export default function App() {
       projectedYearsCount: nextProjYears ? nextProjYears.length : updated.projectedYearsCount,
     };
 
+    const rateChanged = (updated.loanInterestRatePct ?? 15.5) !== (assumptions.loanInterestRatePct ?? 15.5);
+    const opChanged =
+      updated.revenueGrowthRate !== assumptions.revenueGrowthRate ||
+      updated.grossMarginPct !== assumptions.grossMarginPct ||
+      updated.opexPctOfRevenue !== assumptions.opexPctOfRevenue ||
+      updated.depreciationRatePct !== assumptions.depreciationRatePct ||
+      updated.taxRatePct !== assumptions.taxRatePct ||
+      updated.receivableDays !== assumptions.receivableDays ||
+      updated.inventoryDays !== assumptions.inventoryDays ||
+      updated.payableDays !== assumptions.payableDays ||
+      updated.capexPctOfRevenue !== assumptions.capexPctOfRevenue ||
+      updated.dividendPayoutRatio !== assumptions.dividendPayoutRatio;
+
+    if (isScheduleImplemented && parsedSchedule?.isValid && (countChanged || rateChanged || (inputMode === 'automatic' && opChanged))) {
+      const nextVerif = rateChanged
+        ? { ...loanVerificationOverrides, applicableInterestRatePct: nextAssumptions.loanInterestRatePct ?? 15.5 }
+        : loanVerificationOverrides;
+      if (rateChanged) {
+        setLoanVerificationOverrides(nextVerif);
+      }
+
+      // Preserve pre-effective actual split hints in automatic mode while allowing operating drivers to recalculate cleanly
+      const baseProjOverrides: Record<number, YearDataInput> = {};
+      if (inputMode === 'automatic') {
+        for (const [yrStr, item] of Object.entries(customProjectedOverrides)) {
+          if (
+            item.preEffectiveActualDisbursements !== undefined ||
+            item.preEffectiveActualPrincipalRepayments !== undefined ||
+            item.preEffectiveFinanceCost !== undefined
+          ) {
+            baseProjOverrides[Number(yrStr)] = {
+              ...item,
+              salesRevenue: 0,
+              isScheduleLocked: false,
+              schedulePrincipalLocked: undefined,
+              scheduleFinanceCostLocked: undefined,
+            };
+          }
+        }
+      } else {
+        Object.assign(baseProjOverrides, unlockYearDataRecord(customProjectedOverrides));
+      }
+
+      const res = implementRepaymentScheduleIntoModel({
+        schedule: parsedSchedule,
+        historicalYearsStore: unlockYearDataRecord(historicalYearsStore),
+        customProjectedOverrides: baseProjOverrides,
+        assumptions: nextAssumptions,
+        autoIncludeScheduleYears: false,
+        alignHistoricalScale: scheduleImplOptions.alignHistoricalScale,
+        alignCustomHistoricalToSchedule: scheduleImplOptions.alignCustomHistoricalToSchedule,
+        verificationOverrides: nextVerif,
+        financialYearEnd: companyProfile.financialYearEnd,
+      });
+      setHistoricalYearsStore(res.historicalYearsStore);
+      setCustomProjectedOverrides(res.customProjectedOverrides);
+      setAssumptions(res.assumptions);
+      setLastImplementationResult(res);
+      return;
+    }
+
     // If loanInterestRatePct changed, dynamically re-price any non-schedule-locked projected overrides
-    if (
-      (updated.loanInterestRatePct ?? 15.5) !== (assumptions.loanInterestRatePct ?? 15.5) &&
-      Object.keys(customProjectedOverrides).length > 0
-    ) {
+    if (rateChanged && Object.keys(customProjectedOverrides).length > 0) {
       setCustomProjectedOverrides(prev => {
         const next = { ...prev };
         const sortedProjKeys = Object.keys(next).map(Number).sort((a, b) => a - b);
@@ -660,88 +738,118 @@ export default function App() {
     setLastAuditRunAt(new Date().toISOString());
   };
 
-  // Individual Year Selection Handlers (Previous & Projected)
+  // Individual Year Selection Handlers (Previous & Projected, preserving uploaded schedule link)
+  const syncImplementedScheduleForSelectedYears = (
+    nextHistStore: Record<number, YearDataInput>,
+    nextAssumptions: ProjectionAssumptions
+  ): boolean => {
+    if (!isScheduleImplemented || !parsedSchedule || !parsedSchedule.isValid) return false;
+    const res = implementRepaymentScheduleIntoModel({
+      schedule: parsedSchedule,
+      historicalYearsStore: unlockYearDataRecord(nextHistStore),
+      customProjectedOverrides: unlockYearDataRecord(customProjectedOverrides),
+      assumptions: nextAssumptions,
+      autoIncludeScheduleYears: false,
+      alignHistoricalScale: scheduleImplOptions.alignHistoricalScale,
+      alignCustomHistoricalToSchedule: scheduleImplOptions.alignCustomHistoricalToSchedule,
+      verificationOverrides: loanVerificationOverrides,
+      financialYearEnd: companyProfile.financialYearEnd,
+    });
+    setHistoricalYearsStore(res.historicalYearsStore);
+    setCustomProjectedOverrides(res.customProjectedOverrides);
+    setAssumptions(res.assumptions);
+    setLastImplementationResult(res);
+    return true;
+  };
+
   const handleToggleHistoricalYear = (year: number) => {
     const current = activeHistoricalInputs.map(y => y.year);
     if (current.includes(year)) {
       if (current.length <= 1) return;
       const nextHist = current.filter(y => y !== year).sort((a, b) => a - b);
-      setAssumptions(prev => ({
-        ...prev,
+      const nextAssumptions: ProjectionAssumptions = {
+        ...assumptions,
         historicalYearsCount: nextHist.length,
         selectedHistoricalYears: nextHist,
-      }));
+      };
+      if (!syncImplementedScheduleForSelectedYears(historicalYearsStore, nextAssumptions)) {
+        setAssumptions(nextAssumptions);
+      }
       return;
     }
 
-    if (!historicalYearsStore[year]) {
-      const generated = generateYearDataForTargetYear(year, false, activeHistoricalInputs, assumptions);
-      setHistoricalYearsStore(prev => ({ ...prev, [year]: generated }));
+    const updatedHistStore = { ...historicalYearsStore };
+    if (!updatedHistStore[year]) {
+      updatedHistStore[year] = generateYearDataForTargetYear(year, false, activeHistoricalInputs, assumptions);
     }
     const nextHist = [...current, year].sort((a, b) => a - b);
     const currentProj = (assumptions.selectedProjectedYears || generatedProjected.map(y => y.year)).filter(y => y !== year);
     const nextProj = currentProj.length > 0 ? currentProj : [nextHist[nextHist.length - 1] + 1];
-
-    setAssumptions(prev => ({
-      ...prev,
+    const nextAssumptions: ProjectionAssumptions = {
+      ...assumptions,
       historicalYearsCount: nextHist.length,
       selectedHistoricalYears: nextHist,
       selectedProjectedYears: nextProj,
       projectedYearsCount: nextProj.length,
-    }));
+    };
+
+    if (!syncImplementedScheduleForSelectedYears(updatedHistStore, nextAssumptions)) {
+      setHistoricalYearsStore(updatedHistStore);
+      setAssumptions(nextAssumptions);
+    }
   };
 
   const handleToggleProjectedYear = (year: number) => {
     const current = assumptions.selectedProjectedYears || generatedProjected.map(y => y.year);
+    let nextProj: number[];
     if (current.includes(year)) {
       if (current.length <= 1) return;
-      const nextProj = current.filter(y => y !== year).sort((a, b) => a - b);
-      setAssumptions(prev => ({
-        ...prev,
-        selectedProjectedYears: nextProj,
-        projectedYearsCount: nextProj.length,
-      }));
-      return;
+      nextProj = current.filter(y => y !== year).sort((a, b) => a - b);
+    } else {
+      nextProj = [...current, year].sort((a, b) => a - b);
     }
 
-    const nextProj = [...current, year].sort((a, b) => a - b);
-    setAssumptions(prev => ({
-      ...prev,
+    const nextAssumptions: ProjectionAssumptions = {
+      ...assumptions,
       selectedProjectedYears: nextProj,
       projectedYearsCount: nextProj.length,
-    }));
+    };
+    if (!syncImplementedScheduleForSelectedYears(historicalYearsStore, nextAssumptions)) {
+      setAssumptions(nextAssumptions);
+    }
   };
 
   const handleSetHistoricalYears = (years: number[]) => {
     const uniqueSorted = Array.from(new Set(years)).sort((a, b) => a - b);
     if (uniqueSorted.length === 0) return;
 
-    setHistoricalYearsStore(prev => {
-      const nextStore = { ...prev };
-      const seedList = Object.values(nextStore).sort((a, b) => a.year - b.year);
-      for (const yr of uniqueSorted) {
-        if (!nextStore[yr]) {
-          nextStore[yr] = generateYearDataForTargetYear(yr, false, seedList, assumptions);
-          seedList.push(nextStore[yr]);
-          seedList.sort((a, b) => a.year - b.year);
-        }
+    const updatedHistStore = { ...historicalYearsStore };
+    const seedList = Object.values(updatedHistStore).sort((a, b) => a.year - b.year);
+    for (const yr of uniqueSorted) {
+      if (!updatedHistStore[yr]) {
+        updatedHistStore[yr] = generateYearDataForTargetYear(yr, false, seedList, assumptions);
+        seedList.push(updatedHistStore[yr]);
+        seedList.sort((a, b) => a.year - b.year);
       }
-      return nextStore;
-    });
+    }
 
     const filteredProj = (assumptions.selectedProjectedYears || generatedProjected.map(y => y.year)).filter(
       y => !uniqueSorted.includes(y)
     );
     const maxHist = uniqueSorted[uniqueSorted.length - 1];
     const nextProj = filteredProj.length > 0 ? filteredProj : [maxHist + 1];
-
-    setAssumptions(prev => ({
-      ...prev,
+    const nextAssumptions: ProjectionAssumptions = {
+      ...assumptions,
       historicalYearsCount: uniqueSorted.length,
       selectedHistoricalYears: uniqueSorted,
       selectedProjectedYears: nextProj,
       projectedYearsCount: nextProj.length,
-    }));
+    };
+
+    if (!syncImplementedScheduleForSelectedYears(updatedHistStore, nextAssumptions)) {
+      setHistoricalYearsStore(updatedHistStore);
+      setAssumptions(nextAssumptions);
+    }
   };
 
   const handleSetProjectedYears = (years: number[]) => {
@@ -749,11 +857,14 @@ export default function App() {
     const uniqueSorted = Array.from(new Set(years)).filter(y => !histSet.has(y)).sort((a, b) => a - b);
     if (uniqueSorted.length === 0) return;
 
-    setAssumptions(prev => ({
-      ...prev,
+    const nextAssumptions: ProjectionAssumptions = {
+      ...assumptions,
       selectedProjectedYears: uniqueSorted,
       projectedYearsCount: uniqueSorted.length,
-    }));
+    };
+    if (!syncImplementedScheduleForSelectedYears(historicalYearsStore, nextAssumptions)) {
+      setAssumptions(nextAssumptions);
+    }
   };
 
   // Handler: Update Year Input (also clears matching statement cellOverrides so Data Entry edits take precedence)
@@ -1003,71 +1114,121 @@ export default function App() {
     }
   };
 
+  const applyRepaymentScheduleToModel = useCallback(
+    (
+      targetSchedule: ParsedRepaymentSchedule,
+      options: {
+        autoIncludeScheduleYears: boolean;
+        alignHistoricalScale: boolean;
+        alignCustomHistoricalToSchedule?: boolean;
+      },
+      overridesPatch?: {
+        verificationOverrides?: LoanUserVerificationOverrides;
+        customProjectedOverrides?: Record<number, YearDataInput>;
+      }
+    ) => {
+      if (!targetSchedule.isValid) return;
+
+      if (!scheduleSnapshot) {
+        setScheduleSnapshot({
+          capturedAt: new Date().toISOString(),
+          historicalYearsStore: JSON.parse(JSON.stringify(historicalYearsStore)),
+          customProjectedOverrides: JSON.parse(JSON.stringify(customProjectedOverrides)),
+          assumptions: JSON.parse(JSON.stringify(assumptions)),
+          autoFillConfigs: JSON.parse(JSON.stringify(autoFillConfigs)),
+          companyProfile: JSON.parse(JSON.stringify(companyProfile)),
+          cellOverrides: JSON.parse(JSON.stringify(cellOverrides)),
+        });
+      }
+
+      const res = implementRepaymentScheduleIntoModel({
+        schedule: targetSchedule,
+        historicalYearsStore: unlockYearDataRecord(historicalYearsStore),
+        customProjectedOverrides: unlockYearDataRecord(overridesPatch?.customProjectedOverrides ?? customProjectedOverrides),
+        assumptions,
+        autoIncludeScheduleYears: options.autoIncludeScheduleYears,
+        alignHistoricalScale: options.alignHistoricalScale,
+        alignCustomHistoricalToSchedule: options.alignCustomHistoricalToSchedule,
+        verificationOverrides: overridesPatch?.verificationOverrides ?? loanVerificationOverrides,
+        financialYearEnd: companyProfile.financialYearEnd,
+      });
+
+      setHistoricalYearsStore(res.historicalYearsStore);
+      setCustomProjectedOverrides(res.customProjectedOverrides);
+      setAssumptions(res.assumptions);
+      setInputMode('automatic');
+
+      // Clear autoFillConfigs on schedule-driven metrics so schedule locks remain sovereign
+      setAutoFillConfigs(prev => {
+        const next = { ...prev };
+        delete next.financeCost;
+        delete next.repaymentOfBorrowings;
+        return next;
+      });
+
+      // Clear stale statement cellOverrides for years covered by the implemented schedule
+      clearCellOverridesForYears(res.coveredYears);
+
+      setIsScheduleImplemented(true);
+      setLastImplementationResult(res);
+    },
+    [
+      scheduleSnapshot,
+      historicalYearsStore,
+      customProjectedOverrides,
+      assumptions,
+      autoFillConfigs,
+      companyProfile,
+      cellOverrides,
+      loanVerificationOverrides,
+      unlockYearDataRecord,
+      clearCellOverridesForYears,
+    ]
+  );
+
+  // Handler: Set Uploaded / Edited / Loaded Repayment Schedule & Dynamically Link into Financial Statements
+  const handleSetParsedSchedule = useCallback(
+    (nextSchedule: ParsedRepaymentSchedule | null) => {
+      setParsedSchedule(nextSchedule);
+      if (!nextSchedule) {
+        if (scheduleSnapshot) {
+          setHistoricalYearsStore(scheduleSnapshot.historicalYearsStore);
+          setCustomProjectedOverrides(scheduleSnapshot.customProjectedOverrides);
+          setAssumptions(scheduleSnapshot.assumptions);
+          setAutoFillConfigs(scheduleSnapshot.autoFillConfigs);
+          setCompanyProfile(scheduleSnapshot.companyProfile);
+          setCellOverrides(scheduleSnapshot.cellOverrides);
+          setScheduleSnapshot(null);
+        } else {
+          setHistoricalYearsStore(prev => unlockYearDataRecord(prev));
+          setCustomProjectedOverrides(prev => unlockYearDataRecord(prev));
+        }
+        setIsScheduleImplemented(false);
+        setLastImplementationResult(null);
+        return;
+      }
+
+      if (nextSchedule.isValid) {
+        applyRepaymentScheduleToModel(nextSchedule, scheduleImplOptions);
+      }
+    },
+    [scheduleSnapshot, scheduleImplOptions, applyRepaymentScheduleToModel, unlockYearDataRecord]
+  );
+
   // Handler: Implement Uploaded Repayment Schedule & Optimize Financial Statements
   const handleImplementRepaymentSchedule = (options: {
     autoIncludeScheduleYears: boolean;
     alignHistoricalScale: boolean;
     alignCustomHistoricalToSchedule?: boolean;
   }) => {
-    if (!parsedSchedule || !parsedSchedule.isValid) return;
-
-    if (!scheduleSnapshot) {
-      setScheduleSnapshot({
-        capturedAt: new Date().toISOString(),
-        historicalYearsStore: JSON.parse(JSON.stringify(historicalYearsStore)),
-        customProjectedOverrides: JSON.parse(JSON.stringify(customProjectedOverrides)),
-        assumptions: JSON.parse(JSON.stringify(assumptions)),
-        autoFillConfigs: JSON.parse(JSON.stringify(autoFillConfigs)),
-        companyProfile: JSON.parse(JSON.stringify(companyProfile)),
-        cellOverrides: JSON.parse(JSON.stringify(cellOverrides)),
-      });
-    }
-
-    const res = implementRepaymentScheduleIntoModel({
-      schedule: parsedSchedule,
-      historicalYearsStore,
-      customProjectedOverrides,
-      assumptions,
+    const normalizedOptions = {
       autoIncludeScheduleYears: options.autoIncludeScheduleYears,
       alignHistoricalScale: options.alignHistoricalScale,
-      alignCustomHistoricalToSchedule: options.alignCustomHistoricalToSchedule,
-      verificationOverrides: loanVerificationOverrides,
-      financialYearEnd: companyProfile.financialYearEnd,
-    });
-
-    setHistoricalYearsStore(res.historicalYearsStore);
-    setCustomProjectedOverrides(res.customProjectedOverrides);
-    setAssumptions(res.assumptions);
-    setInputMode('automatic');
-
-    // Clear autoFillConfigs on schedule-driven metrics so schedule locks remain sovereign
-    setAutoFillConfigs(prev => {
-      const next = { ...prev };
-      delete next.financeCost;
-      delete next.repaymentOfBorrowings;
-      return next;
-    });
-
-    // Clear stale statement cellOverrides for years covered by the implemented schedule
-    const coveredSet = new Set(res.coveredYears);
-    setCellOverrides(prev => {
-      const next: StatementCellOverrides = {};
-      for (const [k, yrMap] of Object.entries(prev)) {
-        const filteredYrMap: Record<number, number> = {};
-        for (const [yrStr, val] of Object.entries(yrMap)) {
-          if (!coveredSet.has(Number(yrStr))) {
-            filteredYrMap[Number(yrStr)] = val;
-          }
-        }
-        if (Object.keys(filteredYrMap).length > 0) {
-          next[k] = filteredYrMap;
-        }
-      }
-      return next;
-    });
-
-    setIsScheduleImplemented(true);
-    setLastImplementationResult(res);
+      alignCustomHistoricalToSchedule: Boolean(options.alignCustomHistoricalToSchedule),
+    };
+    setScheduleImplOptions(normalizedOptions);
+    if (!parsedSchedule || !parsedSchedule.isValid) return;
+    applyRepaymentScheduleToModel(parsedSchedule, normalizedOptions);
   };
 
   // Handler: Live Update of Historical Loan Movements, Verification Overrides & Authorized Additional Borrowings
@@ -1243,11 +1404,12 @@ export default function App() {
         if (isScheduleImplemented && rebuilt.isValid) {
           const res = implementRepaymentScheduleIntoModel({
             schedule: rebuilt,
-            historicalYearsStore,
-            customProjectedOverrides,
+            historicalYearsStore: unlockYearDataRecord(historicalYearsStore),
+            customProjectedOverrides: unlockYearDataRecord(customProjectedOverrides),
             assumptions,
-            autoIncludeScheduleYears: true,
-            alignHistoricalScale: false,
+            autoIncludeScheduleYears: scheduleImplOptions.autoIncludeScheduleYears,
+            alignHistoricalScale: scheduleImplOptions.alignHistoricalScale,
+            alignCustomHistoricalToSchedule: scheduleImplOptions.alignCustomHistoricalToSchedule,
             verificationOverrides: nextOverrides,
             financialYearEnd: companyProfile.financialYearEnd,
           });
@@ -1269,6 +1431,8 @@ export default function App() {
       allYearsInputs,
       companyProfile.financialYearEnd,
       isScheduleImplemented,
+      scheduleImplOptions,
+      unlockYearDataRecord,
     ]
   );
 
@@ -1288,21 +1452,10 @@ export default function App() {
         modelYears
       );
       setParsedSchedule(updatedSchedule);
-      if (isScheduleImplemented && updatedSchedule.isValid) {
-        const res = implementRepaymentScheduleIntoModel({
-          schedule: updatedSchedule,
-          historicalYearsStore,
-          customProjectedOverrides,
-          assumptions,
-          autoIncludeScheduleYears: true,
-          alignHistoricalScale: false,
+      if (updatedSchedule.isValid) {
+        applyRepaymentScheduleToModel(updatedSchedule, scheduleImplOptions, {
           verificationOverrides: nextOverrides,
-          financialYearEnd: companyProfile.financialYearEnd,
         });
-        setHistoricalYearsStore(res.historicalYearsStore);
-        setCustomProjectedOverrides(res.customProjectedOverrides);
-        setAssumptions(res.assumptions);
-        setLastImplementationResult(res);
       }
     },
     [
@@ -1310,10 +1463,8 @@ export default function App() {
       parsedSchedule,
       allYearsInputs,
       companyProfile.financialYearEnd,
-      isScheduleImplemented,
-      historicalYearsStore,
-      customProjectedOverrides,
-      assumptions,
+      scheduleImplOptions,
+      applyRepaymentScheduleToModel,
     ]
   );
 
@@ -1353,8 +1504,14 @@ export default function App() {
     setActiveTab('data-entry');
   };
 
-  // Handler: Reset custom projected overrides and generate automatic interconnected projection
+  // Handler: Reset custom projected overrides and generate automatic interconnected projection (keeping any uploaded schedule linked)
   const handleGenerateAutomaticProjections = () => {
+    if (isScheduleImplemented && parsedSchedule?.isValid) {
+      applyRepaymentScheduleToModel(parsedSchedule, scheduleImplOptions, {
+        customProjectedOverrides: {},
+      });
+      return;
+    }
     setCustomProjectedOverrides({});
     setInputMode('automatic');
   };
@@ -1675,6 +1832,11 @@ export default function App() {
     setLastImplementationResult(null);
     setOpenScheduleStudio(false);
     setLoanVerificationOverrides({});
+    setScheduleImplOptions({
+      autoIncludeScheduleYears: true,
+      alignHistoricalScale: true,
+      alignCustomHistoricalToSchedule: false,
+    });
     setRectificationSnapshot(null);
     setLastAuditRunAt(null);
     setLastRectificationAppliedCount(null);
@@ -1952,7 +2114,7 @@ export default function App() {
               onSetHistoricalYears={handleSetHistoricalYears}
               onSetProjectedYears={handleSetProjectedYears}
               parsedSchedule={parsedSchedule}
-              onSetParsedSchedule={setParsedSchedule}
+              onSetParsedSchedule={handleSetParsedSchedule}
               scheduleSnapshot={scheduleSnapshot}
               isScheduleImplemented={isScheduleImplemented}
               lastImplementationResult={lastImplementationResult}

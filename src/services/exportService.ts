@@ -1578,9 +1578,6 @@ function buildBalanceSheetWorksheet(
   if (isVis(options, 'bs_longTermBorrowings')) {
     pushBsRowIfNonZero(nclRows, lbl(options, 'bs', 'longTermBorrowings', 'Long-Term Borrowings'), data.map(d => ovVal(options, 'bs', 'longTermBorrowings', d.year, d.longTermBorrowings)));
   }
-  if (isVis(options, 'bs_otherNonCurrentLiabilities')) {
-    pushBsRowIfNonZero(nclRows, lbl(options, 'bs', 'otherNonCurrentLiabilities', 'Other Non-Current Liabilities'), data.map(d => ovVal(options, 'bs', 'otherNonCurrentLiabilities', d.year, d.otherNonCurrentLiabilities)));
-  }
   getCustomRows(options, 'balanceSheet', 'Non-Current Liabilities').forEach(ci => {
     pushBsCustomRow(nclRows, ci.label, data.map(d => getCustomItemYearValue(ci, d.year)));
   });
@@ -3843,7 +3840,6 @@ export function buildSyncBalanceTextRows(balanceData: BalanceSheetYear[], option
   getCustomRows(options, 'balanceSheet', 'Current Liabilities').forEach(ci => rows.push([ci.label, ...balanceData.map(d => getCustomItemYearValue(ci, d.year))]));
   rows.push([lbl(options, 'bs', 'totalCurrentLiabilities', 'Total Current Liabilities'), ...balanceData.map(d => ovVal(options, 'bs', 'totalCurrentLiabilities', d.year, d.totalCurrentLiabilities))]);
   if (isVis(options, 'bs_longTermBorrowings')) pushIfNonZero(lbl(options, 'bs', 'longTermBorrowings', 'Long-Term Borrowings'), balanceData.map(d => ovVal(options, 'bs', 'longTermBorrowings', d.year, d.longTermBorrowings)));
-  if (isVis(options, 'bs_otherNonCurrentLiabilities')) pushIfNonZero(lbl(options, 'bs', 'otherNonCurrentLiabilities', 'Other Non-Current Liabilities'), balanceData.map(d => ovVal(options, 'bs', 'otherNonCurrentLiabilities', d.year, d.otherNonCurrentLiabilities)));
   getCustomRows(options, 'balanceSheet', 'Non-Current Liabilities').forEach(ci => rows.push([ci.label, ...balanceData.map(d => getCustomItemYearValue(ci, d.year))]));
   rows.push([lbl(options, 'bs', 'totalNonCurrentLiabilities', 'Total Non-Current Liabilities'), ...balanceData.map(d => ovVal(options, 'bs', 'totalNonCurrentLiabilities', d.year, d.totalNonCurrentLiabilities))]);
   rows.push([lbl(options, 'bs', 'totalLiabilities', 'TOTAL LIABILITIES'), ...balanceData.map(d => ovVal(options, 'bs', 'totalLiabilities', d.year, d.totalLiabilities))]);
@@ -4867,9 +4863,6 @@ export function buildPreviousTextTables(
   if (isVis(options, 'bs_longTermBorrowings')) {
     pushIfNonZero(nclPrevRows, lbl(options, 'bs', 'longTermBorrowings', 'Long Term Loan'), prevData.map(d => d.longTermLoan ?? 0));
   }
-  if (isVis(options, 'bs_otherNonCurrentLiabilities')) {
-    pushIfNonZero(nclPrevRows, lbl(options, 'bs', 'otherNonCurrentLiabilities', 'Other Non-Current Liabilities'), prevData.map(d => d.otherNonCurrentLiabilities ?? 0));
-  }
   customBsNcl.forEach(ci => nclPrevRows.push([ci.label, ...prevData.map(d => getCustomItemYearValue(ci, d.year))]));
   if (nclPrevRows.length > 0) {
     bsRows.push(['Non-Current Liabilities', ...prevData.map(() => '')], ...nclPrevRows);
@@ -5171,10 +5164,6 @@ export function exportPreviousFinancialsExcel(
   if (isVis(options, 'bs_longTermBorrowings')) {
     const vals = prevData.map(d => d.longTermLoan ?? 0);
     if (hasAnyNonZeroValue(vals)) nclExcelCandidates.push({ label: lbl(options, 'bs', 'longTermBorrowings', 'Long Term Loan'), vals });
-  }
-  if (isVis(options, 'bs_otherNonCurrentLiabilities')) {
-    const vals = prevData.map(d => d.otherNonCurrentLiabilities ?? 0);
-    if (hasAnyNonZeroValue(vals)) nclExcelCandidates.push({ label: lbl(options, 'bs', 'otherNonCurrentLiabilities', 'Other Non-Current Liabilities'), vals });
   }
   customBsNcl.forEach(ci => {
     const vals = prevData.map(d => getCustomItemYearValue(ci, d.year));
@@ -6214,14 +6203,6 @@ export function buildProjectedTextTables(
   if (isVis(options, 'bs_longTermBorrowings')) {
     pushProj3IfNonZero(nclDetailRows, ltLoanLbl, '7.00', projData.map(d => d.longTermLoan));
   }
-  if (isVis(options, 'bs_otherNonCurrentLiabilities')) {
-    pushProj3IfNonZero(
-      nclDetailRows,
-      lbl(options, 'bs', 'otherNonCurrentLiabilities', 'Other Non-Current Liabilities'),
-      '',
-      projData.map(d => d.otherNonCurrentLiabilities ?? 0)
-    );
-  }
   customBsNcl.forEach(ci => nclDetailRows.push([ci.label, '', ...projData.map(d => getCustomItemYearValue(ci, d.year))]));
   if (nclDetailRows.length > 0) {
     bsRows.push(['Non-Current Liabilities', '', ...projData.map(() => '')], ...nclDetailRows);
@@ -6580,10 +6561,6 @@ export function exportProjectedFinancialsExcel(
   if (isVis(options, 'bs_longTermBorrowings')) {
     const vals = projData.map(d => d.longTermLoan);
     if (hasAnyNonZeroValue(vals)) nclCandidates.push({ label: ltLoanLbl, noteRef: '7.00', vals });
-  }
-  if (isVis(options, 'bs_otherNonCurrentLiabilities')) {
-    const vals = projData.map(d => d.otherNonCurrentLiabilities ?? 0);
-    if (hasAnyNonZeroValue(vals)) nclCandidates.push({ label: lbl(options, 'bs', 'otherNonCurrentLiabilities', 'Other Non-Current Liabilities'), noteRef: '', vals });
   }
   customBsNcl.forEach(ci => {
     const vals = projData.map(d => getCustomItemYearValue(ci, d.year));

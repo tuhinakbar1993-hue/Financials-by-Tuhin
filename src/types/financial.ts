@@ -203,7 +203,6 @@ export interface BalanceSheetYear {
   totalCurrentLiabilities: number;
   
   longTermBorrowings: number;
-  otherNonCurrentLiabilities: number;
   totalNonCurrentLiabilities: number;
   totalLiabilities: number;
   
@@ -371,7 +370,6 @@ export interface PreviousFormatYearData {
   drawings: number;
   capitalAfterDrawings: number;
   longTermLoan?: number;
-  otherNonCurrentLiabilities?: number;
   forExpenses: number;
   accountsPayable: number;
   shortTermLoan: number;
@@ -485,7 +483,6 @@ export interface ProjectedFormatYearData {
   closingCapital: number;
 
   longTermLoan: number; // Note 7.00
-  otherNonCurrentLiabilities?: number;
   tradeAndOtherPayables: number; // Note 8.00
   provisionsForTax: number; // Note 9.00
   shortTermLoan: number; // Note 10.00

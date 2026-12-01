@@ -541,7 +541,6 @@ export const StatementsViewer: React.FC<StatementsViewerProps> = ({
         });
         rows.push([getLbl('bs', 'totalCurrentLiabilities', 'Total Current Liabilities'), ...filteredBalance.map(d => getVal('bs', 'totalCurrentLiabilities', d.year, d.totalCurrentLiabilities))]);
         if (isElemVisible('bs_longTermBorrowings')) pushIfNonZero(rows, getLbl('bs', 'longTermBorrowings', 'Long-Term Borrowings', 'bs_longTermBorrowings'), filteredBalance.map(d => getVal('bs', 'longTermBorrowings', d.year, d.longTermBorrowings)));
-        if (isElemVisible('bs_otherNonCurrentLiabilities')) pushIfNonZero(rows, getLbl('bs', 'otherNonCurrentLiabilities', 'Other Non-Current Liabilities', 'bs_otherNonCurrentLiabilities'), filteredBalance.map(d => getVal('bs', 'otherNonCurrentLiabilities', d.year, d.otherNonCurrentLiabilities)));
         getCustomItems('balanceSheet', 'Non-Current Liabilities').filter(c => c.isVisible).forEach(ci => {
           rows.push([ci.label, ...filteredBalance.map(d => getCustomItemYearValue(ci, d.year))]);
         });
@@ -2605,7 +2604,6 @@ function BalanceSheetTable({
             </tr>
 
             {renderBSRow('bs_longTermBorrowings', 'longTermBorrowings', 'Long-Term Borrowings', d => d.longTermBorrowings)}
-            {renderBSRow('bs_otherNonCurrentLiabilities', 'otherNonCurrentLiabilities', 'Other Non-Current Liabilities', d => d.otherNonCurrentLiabilities)}
             {renderCustomRows('Non-Current Liabilities')}
 
             <tr className="bg-slate-100/80 font-semibold text-slate-900">

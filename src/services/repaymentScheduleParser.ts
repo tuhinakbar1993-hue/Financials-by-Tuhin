@@ -1297,15 +1297,27 @@ function matchColumnRole(headerText: string): ColumnRole | null {
 
 function extractFacilityHeaderMetadata(lineJoined: string) {
   const out: Partial<RepaymentScheduleMetadata> = {};
-  const origM = lineJoined.match(/(?:original\s*loan\s*amount|sanctioned\s*(?:limit|amount)|existing\s*loan\s*amount)\s*:?\s*([\d,]+\.?\d*)/i);
+  const origM = lineJoined.match(
+    /(?:original\s*loan\s*amount|sanctioned\s*(?:limit|amount)|existing\s*loan\s*amount)\s*(?:\([^)]*\))?\s*[:\-–=]*\s*(?:BDT|Tk\.?|USD|EUR|GBP|INR|AED|[৳$€£])?\s*(\d[\d,]*(?:\.\d+)?)(?![A-Za-z])/i
+  );
   if (origM) out.originalLoanAmount = parseScheduleNumber(origM[1]);
-  const openOutM = lineJoined.match(/(?:opening\s*outstanding\s*principal|opening\s*principal|opening\s*balance)\s*:?\s*([\d,]+\.?\d*)/i);
+  const openOutM = lineJoined.match(
+    /(?:opening\s*outstanding\s*principal|opening\s*principal|opening\s*balance)\s*(?:\([^)]*\))?\s*[:\-–=]*\s*(?:BDT|Tk\.?|USD|EUR|GBP|INR|AED|[৳$€£])?\s*(\d[\d,]*(?:\.\d+)?)(?![A-Za-z])/i
+  );
   if (openOutM) out.openingOutstandingPrincipal = parseScheduleNumber(openOutM[1]);
-  const reschM = lineJoined.match(/(?:rescheduled\s*(?:principal|loan|amount)|investment\s*made)\s*:?\s*([\d,]+\.?\d*)/i);
+  const invM = lineJoined.match(
+    /investment\s*made\s*(?:\([^)]*\))?\s*[:\-–=]*\s*(?:BDT|Tk\.?|USD|EUR|GBP|INR|AED|[৳$€£])?\s*(\d[\d,]*(?:\.\d+)?)(?![A-Za-z])/i
+  );
+  if (invM) {
+    out.investmentMade = parseScheduleNumber(invM[1]);
+  }
+  const reschM = lineJoined.match(
+    /rescheduled\s*(?:principal|loan|amount)\s*(?:\([^)]*\))?\s*[:\-–=]*\s*(?:BDT|Tk\.?|USD|EUR|GBP|INR|AED|[৳$€£])?\s*(\d[\d,]*(?:\.\d+)?)(?![A-Za-z])/i
+  );
   if (reschM) {
     const val = parseScheduleNumber(reschM[1]);
-    out.investmentMade = val;
-    if (/rescheduled/i.test(reschM[0])) out.rescheduledPrincipal = val;
+    out.rescheduledPrincipal = val;
+    if (out.investmentMade === undefined) out.investmentMade = val;
   }
   const intM = lineJoined.match(/(?:installment\s*frequency|frequency|interval)\s*:?\s*([A-Za-z-]+)/i);
   if (intM) out.interval = normalizeRepaymentInterval(intM[1]);
@@ -1646,11 +1658,11 @@ export async function parseRepaymentSchedulePDF(
   let statedTotalProfit: number | undefined;
 
   const extractNodesIntoMatrix = (pageNodes: PdfTextNode[]) => {
-    // Cluster nodes into horizontal rows by Y coordinate (within +-3.5pt)
+    // Cluster nodes into horizontal rows by Y coordinate (within +-4.0pt)
     const rowBuckets: { y: number; nodes: GridCell[] }[] = [];
     for (const node of pageNodes) {
       if (!node.str.trim()) continue;
-      let bucket = rowBuckets.find(b => Math.abs(b.y - node.y) <= 3.5);
+      let bucket = rowBuckets.find(b => Math.abs(b.y - node.y) <= 4.0);
       if (!bucket) {
         bucket = { y: node.y, nodes: [] };
         rowBuckets.push(bucket);
@@ -1916,6 +1928,13 @@ export function parseRepaymentScheduleText(
 
   const matrix = lines.map(line => {
     if (line.includes('\t')) return line.split('\t').map(s => s.trim());
+    if (
+      line.includes(',') &&
+      !line.includes('"') &&
+      /^[^,]+:\s*(?:BDT|Tk\.?|USD|EUR|GBP|INR|AED|[৳$€£])?\s*\d[\d,]*(?:\.\d+)?\s*$/i.test(line)
+    ) {
+      return [line];
+    }
     if (line.includes(',')) {
       // Respect quoted numbers like "26,297.85" in CSV
       const cells: string[] = [];

@@ -63,7 +63,6 @@ export const STATEMENT_CONFIG_TO_OVERRIDE_KEY: Record<string, { stmt: string; fi
   bs_shortTermBorrowings: { stmt: 'bs', field: 'shortTermBorrowings' },
   bs_currentTaxPayable: { stmt: 'bs', field: 'currentTaxPayable' },
   bs_longTermBorrowings: { stmt: 'bs', field: 'longTermBorrowings' },
-  bs_otherNonCurrentLiabilities: { stmt: 'bs', field: 'otherNonCurrentLiabilities' },
   bs_shareCapital: { stmt: 'bs', field: 'shareCapital' },
   bs_retainedEarnings: { stmt: 'bs', field: 'retainedEarnings' },
   bs_reserves: { stmt: 'bs', field: 'reserves' },
@@ -3370,7 +3369,7 @@ export function calculateBalanceSheet(
       baseLiabilitiesAndEquity - (baseCurrentAssets + fixedAssets.totalNetBookValue + input.intangibleAssets)
     );
     const baseOtherNonCurrentAssets = rawNonCurrentGap >= 0 ? rawNonCurrentGap : 0;
-    const baseOtherNonCurrentLiab = rawNonCurrentGap < 0 ? Math.abs(rawNonCurrentGap) : 0;
+    const reclassifiedNonCurrentLiab = rawNonCurrentGap < 0 ? Math.abs(rawNonCurrentGap) : 0;
 
     // Apply bs_* visibility, inline cell overrides, and custom items
     const cashAndEquivalents = vis('bs_cashAndEquivalents')
@@ -3445,11 +3444,11 @@ export function calculateBalanceSheet(
       tradePayables + otherPayables + shortTermBorrowings + currentTaxPayable + customCurrentLiab
     );
 
+    const legacyOtherNclOverride = getCellOverride(cellOverrides, 'bs', 'otherNonCurrentLiabilities', input.year);
+    const transferredNonCurrentLiab = legacyOtherNclOverride ?? reclassifiedNonCurrentLiab;
+    const baseLongTermBorrowingsWithReclass = r2(input.longTermBorrowings + transferredNonCurrentLiab);
     const longTermBorrowings = vis('bs_longTermBorrowings')
-      ? getCellOverride(cellOverrides, 'bs', 'longTermBorrowings', input.year) ?? input.longTermBorrowings
-      : 0;
-    const otherNonCurrentLiabilities = vis('bs_otherNonCurrentLiabilities')
-      ? getCellOverride(cellOverrides, 'bs', 'otherNonCurrentLiabilities', input.year) ?? baseOtherNonCurrentLiab
+      ? getCellOverride(cellOverrides, 'bs', 'longTermBorrowings', input.year) ?? baseLongTermBorrowingsWithReclass
       : 0;
     const customNonCurrentLiab = getVisibleCustomItemsSum(
       options?.statementConfig,
@@ -3458,7 +3457,7 @@ export function calculateBalanceSheet(
       'Non-Current Liabilities'
     );
     const totalNonCurrentLiabilities = r2(
-      longTermBorrowings + otherNonCurrentLiabilities + customNonCurrentLiab
+      longTermBorrowings + customNonCurrentLiab
     );
 
     const totalLiabilities = r2(totalCurrentLiabilities + totalNonCurrentLiabilities);
@@ -3516,7 +3515,6 @@ export function calculateBalanceSheet(
       currentTaxPayable,
       totalCurrentLiabilities,
       longTermBorrowings,
-      otherNonCurrentLiabilities,
       totalNonCurrentLiabilities,
       totalLiabilities,
       shareCapital,
@@ -3917,10 +3915,9 @@ export const DEFAULT_STATEMENT_CONFIG_ITEMS: StatementConfigItem[] = [
   { id: 'bs_shortTermBorrowings', statement: 'balanceSheet', section: 'Current Liabilities', label: 'Short-Term Borrowings', isMandatory: false, isVisible: true, order: 11 },
   { id: 'bs_currentTaxPayable', statement: 'balanceSheet', section: 'Current Liabilities', label: 'Current Tax Payable', isMandatory: false, isVisible: true, order: 12 },
   { id: 'bs_longTermBorrowings', statement: 'balanceSheet', section: 'Non-Current Liabilities', label: 'Long-Term Borrowings', isMandatory: false, isVisible: true, order: 13 },
-  { id: 'bs_otherNonCurrentLiabilities', statement: 'balanceSheet', section: 'Non-Current Liabilities', label: 'Other Non-Current Liabilities', isMandatory: false, isVisible: true, order: 14 },
-  { id: 'bs_shareCapital', statement: 'balanceSheet', section: 'Equity', label: 'Share Capital', isMandatory: true, isVisible: true, order: 15 },
-  { id: 'bs_retainedEarnings', statement: 'balanceSheet', section: 'Equity', label: 'Retained Earnings', isMandatory: true, isVisible: true, order: 16 },
-  { id: 'bs_reserves', statement: 'balanceSheet', section: 'Equity', label: 'Reserves & Surplus', isMandatory: false, isVisible: true, order: 17 },
+  { id: 'bs_shareCapital', statement: 'balanceSheet', section: 'Equity', label: 'Share Capital', isMandatory: true, isVisible: true, order: 14 },
+  { id: 'bs_retainedEarnings', statement: 'balanceSheet', section: 'Equity', label: 'Retained Earnings', isMandatory: true, isVisible: true, order: 15 },
+  { id: 'bs_reserves', statement: 'balanceSheet', section: 'Equity', label: 'Reserves & Surplus', isMandatory: false, isVisible: true, order: 16 },
 
   // Cash Flow Configuration Items (Section 76.6)
   { id: 'cf_pbt', statement: 'cashFlow', section: 'Operating Activities', label: 'Net Profit Before Tax', isMandatory: true, isVisible: true, order: 1 },
@@ -4329,12 +4326,11 @@ export function buildPreviousFormatData(
     const accountsPayable = bs.tradePayables;
     const shortTermLoan = bs.shortTermBorrowings;
     const longTermLoan = bs.longTermBorrowings;
-    const otherNonCurrentLiabilities = bs.otherNonCurrentLiabilities;
     const provisionForTaxation = bs.currentTaxPayable;
     const totalCurrentLiabilities = r2(
       forExpenses + accountsPayable + shortTermLoan + provisionForTaxation + customCurrentLiabBS
     );
-    const totalNonCurrentLiab = r2(longTermLoan + otherNonCurrentLiabilities + customNonCurrentLiabBS);
+    const totalNonCurrentLiab = r2(longTermLoan + customNonCurrentLiabBS);
 
     const capitalAfterDrawings = r2(totalAssetsTaka - totalCurrentLiabilities - totalNonCurrentLiab - totalEquityExtras);
     const drawings = eq.dividendsPaid;
@@ -4412,7 +4408,6 @@ export function buildPreviousFormatData(
       drawings,
       capitalAfterDrawings,
       longTermLoan,
-      otherNonCurrentLiabilities,
       forExpenses,
       accountsPayable,
       shortTermLoan,
@@ -4651,7 +4646,6 @@ export function buildProjectedFormatData(
 
     // Liabilities
     const longTermLoan = bs.longTermBorrowings;
-    const otherNonCurrentLiabilities = bs.otherNonCurrentLiabilities;
     const tradeAndOtherPayables = bs.tradePayables;
     const provisionsForTax = bs.currentTaxPayable;
     const shortTermLoan = bs.shortTermBorrowings;
@@ -4780,7 +4774,7 @@ export function buildProjectedFormatData(
     const customUnscopedBS = getVisibleUnscopedCustomItemsSum(options?.statementConfig, 'balanceSheet', inp.year, STD_BS_SECTIONS);
     const customEqStmt = getVisibleCustomItemsSum(options?.statementConfig, 'equity', inp.year);
     const totalEquityExtras = r2(customEquityBS + customUnscopedBS + customEqStmt);
-    const totalNonCurrentLiab = r2(longTermLoan + otherNonCurrentLiabilities + customNonCurrentLiabBS);
+    const totalNonCurrentLiab = r2(longTermLoan + customNonCurrentLiabBS);
     const closingCapital = r2(totalAssets - totalNonCurrentLiab - totalCurrentLiabilities - totalEquityExtras);
     const equitySubtotal = r2(closingCapital + drawings);
     const capital = prevProj
@@ -4849,7 +4843,6 @@ export function buildProjectedFormatData(
       drawings,
       closingCapital,
       longTermLoan,
-      otherNonCurrentLiabilities,
       tradeAndOtherPayables,
       provisionsForTax,
       shortTermLoan,
@@ -5603,6 +5596,8 @@ export function implementRepaymentScheduleIntoModel({
     ? Math.max(0.4, Number((desiredMaxHistRev / Math.max(1, baseHistRefSales)).toFixed(4)))
     : 1;
 
+  let cumAuthorizedAdditions = 0;
+
   const buildOptimizedYear = (
     yr: number,
     isProjected: boolean,
@@ -5817,6 +5812,9 @@ export function implementRepaymentScheduleIntoModel({
     let preEffPrinValue = 0;
 
     if (sched && !isBeforeEffectiveYear) {
+      if (yr >= (anchorEffYear ?? yr)) {
+        cumAuthorizedAdditions = r2(cumAuthorizedAdditions + authorizedAdditionThisYear);
+      }
       const isEffYrMidSplit = yr === effectiveFinancialYear && isMidYearEffective;
       const preEffAdd = isEffYrMidSplit ? Math.max(0, existingInput?.preEffectiveActualDisbursements ?? 0) : 0;
       const preEffPrin = isEffYrMidSplit ? Math.max(0, existingInput?.preEffectiveActualPrincipalRepayments ?? 0) : 0;
@@ -5846,8 +5844,8 @@ export function implementRepaymentScheduleIntoModel({
         ? authorizedAdditionThisYear
         : r2(preEffAdd + authorizedAdditionThisYear);
       shortTermBorrowings = preserveCustomHistST ? Math.max(0, existingInput!.shortTermBorrowings) : 0;
-      // Compute closing from schedule closing + any explicit authorized post-effective additions
-      longTermBorrowings = Math.max(0, r2(sched.closingBalance + authorizedAdditionThisYear));
+      // Compute closing from schedule closing + cumulative explicit authorized post-effective additions
+      longTermBorrowings = Math.max(0, r2(sched.closingBalance + cumAuthorizedAdditions));
     } else if (!isProjected && effectiveUserProvidedHistLoanLedger && existingInput) {
       // Preserve explicit historical 3-year loan roll-forward without overwriting or applying schedule retrospectively
       const histOpen = prevYear
@@ -5963,6 +5961,9 @@ export function implementRepaymentScheduleIntoModel({
         isProjected && effAnchorYr && lastSchedYear && yr >= effAnchorYr && yr < lastSchedYear
       );
       const isAfterScheduleEnd = Boolean(isProjected && lastSchedYear && yr > lastSchedYear);
+      if (isProjected && yr >= (anchorEffYear ?? firstProjYear)) {
+        cumAuthorizedAdditions = r2(cumAuthorizedAdditions + authorizedAdditionThisYear);
+      }
       financingProceedsBorrowings = authorizedAdditionThisYear;
       shortTermBorrowings = existingInput?.hasCustomShortTermBorrowings
         ? Math.max(0, existingInput.shortTermBorrowings)

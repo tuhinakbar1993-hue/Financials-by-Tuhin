@@ -811,7 +811,6 @@ export const PreviousFormatSuiteView: React.FC<PreviousFormatSuiteViewProps> = (
                   </tr>
                 ))}
                 {((isElemVisible('bs_longTermBorrowings') && displayedData.some(d => Math.abs(d.longTermLoan ?? 0) >= 0.005)) ||
-                  (isElemVisible('bs_otherNonCurrentLiabilities') && displayedData.some(d => Math.abs(d.otherNonCurrentLiabilities ?? 0) >= 0.005)) ||
                   customBsNcl.some(ci => ci.isVisible) ||
                   isCustomizeMode) && (
                   <tr className="bg-slate-50 font-semibold text-slate-900">
@@ -829,21 +828,6 @@ export const PreviousFormatSuiteView: React.FC<PreviousFormatSuiteViewProps> = (
                     {displayedData.map(d => (
                       <td key={d.year} className="py-2 px-4 text-right font-mono text-slate-700 border-r border-slate-200 last:border-r-0">
                         {fmtCell(d.longTermLoan ?? 0)}
-                      </td>
-                    ))}
-                  </tr>
-                )}
-                {((isElemVisible('bs_otherNonCurrentLiabilities') && displayedData.some(d => Math.abs(d.otherNonCurrentLiabilities ?? 0) >= 0.005)) || isCustomizeMode) && (
-                  <tr className={!isElemVisible('bs_otherNonCurrentLiabilities') ? 'opacity-45 bg-slate-50' : 'hover:bg-slate-50/70'}>
-                    <td className="py-2 px-4 pl-7 text-slate-700 border-r border-slate-200">
-                      <div className="flex items-center gap-2">
-                        {renderCheck('bs_otherNonCurrentLiabilities')}
-                        <span>{lbl('bs', 'otherNonCurrentLiabilities', 'Other Non-Current Liabilities')}</span>
-                      </div>
-                    </td>
-                    {displayedData.map(d => (
-                      <td key={d.year} className="py-2 px-4 text-right font-mono text-slate-700 border-r border-slate-200 last:border-r-0">
-                        {fmtCell(d.otherNonCurrentLiabilities ?? 0)}
                       </td>
                     ))}
                   </tr>
@@ -2271,9 +2255,11 @@ export const ProjectedFormatSuiteView: React.FC<ProjectedFormatSuiteViewProps> =
                   </tr>
                 ))}
 
-                <tr className="font-semibold text-slate-900">
-                  <td colSpan={projData.length + 2} className="py-2 px-4">Non-Current Liabilities</td>
-                </tr>
+                {(isElemVisible('bs_longTermBorrowings') || customBsNcl.some(ci => ci.isVisible) || isCustomizeMode) && (
+                  <tr className="font-semibold text-slate-900">
+                    <td colSpan={projData.length + 2} className="py-2 px-4">Non-Current Liabilities</td>
+                  </tr>
+                )}
                 {(isElemVisible('bs_longTermBorrowings') || isCustomizeMode) && (
                   <tr className={!isElemVisible('bs_longTermBorrowings') ? 'opacity-45 bg-slate-50' : 'hover:bg-slate-50/80'}>
                     <td className="py-2 px-4 text-slate-700">
@@ -2294,20 +2280,6 @@ export const ProjectedFormatSuiteView: React.FC<ProjectedFormatSuiteViewProps> =
                           />
                         ) : fmtCell(d.longTermLoan)}
                       </td>
-                    ))}
-                  </tr>
-                )}
-                {((isElemVisible('bs_otherNonCurrentLiabilities') && projData.some(d => Math.abs(d.otherNonCurrentLiabilities ?? 0) >= 0.005)) || isCustomizeMode) && (
-                  <tr className={!isElemVisible('bs_otherNonCurrentLiabilities') ? 'opacity-45 bg-slate-50' : 'hover:bg-slate-50/80'}>
-                    <td className="py-2 px-4 text-slate-700">
-                      <div className="flex items-center gap-2">
-                        {renderCheck('bs_otherNonCurrentLiabilities')}
-                        <span>{lbl('bs', 'otherNonCurrentLiabilities', 'Other Non-Current Liabilities')}</span>
-                      </div>
-                    </td>
-                    <td></td>
-                    {projData.map(d => (
-                      <td key={d.year} className="py-2 px-3 text-right font-mono text-slate-900">{fmtCell(d.otherNonCurrentLiabilities ?? 0)}</td>
                     ))}
                   </tr>
                 )}
