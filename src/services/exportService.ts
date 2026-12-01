@@ -2416,7 +2416,7 @@ function buildRepaymentScheduleWorksheet(
   sheetRows.push([]);
   sheetRows.push([
     schedule.metadata.preparedByNote ||
-      'Prepared By : ABABIL, Developed By : Millennium Information Solution Limited',
+      `Data Source: ${schedule.metadata.sourceFileName} (${schedule.metadata.parserMethod})`,
   ]);
 
   const ws = XLSX.utils.aoa_to_sheet(sheetRows);
@@ -2892,7 +2892,7 @@ export async function exportRepaymentScheduleWord(
               new TextRun({
                 text:
                   schedule.metadata.preparedByNote ||
-                  'Prepared By : ABABIL, Developed By : Millennium Information Solution Limited',
+                  `Data Source: ${schedule.metadata.sourceFileName} (${schedule.metadata.parserMethod})`,
                 font: 'Helvetica',
                 size: 15,
                 italics: true,
@@ -3085,7 +3085,7 @@ export function exportRepaymentSchedulePdf(
     doc.setTextColor(71, 85, 105);
     doc.text(
       schedule.metadata.preparedByNote ||
-        'Prepared By : ABABIL, Developed By : Millennium Information Solution Limited',
+        `Data Source: ${schedule.metadata.sourceFileName} (${schedule.metadata.parserMethod})`,
       14,
       endSchedY
     );
@@ -4232,7 +4232,7 @@ export async function exportCompletePackageWord(
                     new TextRun({
                       text:
                         parsedSchedule.metadata.preparedByNote ||
-                        'Prepared By : ABABIL, Developed By : Millennium Information Solution Limited',
+                        `Data Source: ${parsedSchedule.metadata.sourceFileName} (${parsedSchedule.metadata.parserMethod})`,
                       font: 'Helvetica',
                       size: 15,
                       italics: true,
@@ -7570,7 +7570,7 @@ export async function exportProjectedFinancialsWord(
                     new TextRun({
                       text:
                         parsedSchedule.metadata.preparedByNote ||
-                        'Prepared By : ABABIL, Developed By : Millennium Information Solution Limited',
+                        `Data Source: ${parsedSchedule.metadata.sourceFileName} (${parsedSchedule.metadata.parserMethod})`,
                       font: 'Helvetica',
                       size: 15,
                       italics: true,

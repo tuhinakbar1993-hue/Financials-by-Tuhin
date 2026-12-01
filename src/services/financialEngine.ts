@@ -6554,6 +6554,8 @@ export interface AILoanAdjustmentRequestPayload {
   financialYearEnd: string;
   applicableInterestRatePct: number;
   schedule: {
+    sourceFileName?: string;
+    parserMethod?: string;
     investmentMade?: number;
     rescheduledPrincipal?: number;
     openingOutstandingPrincipal?: number;
@@ -6675,6 +6677,8 @@ export function buildAILoanAdjustmentRequestPayload(params: {
     financialYearEnd: fyEnd,
     applicableInterestRatePct: resolvedRatePct,
     schedule: {
+      sourceFileName: schedule.metadata.sourceFileName,
+      parserMethod: schedule.metadata.parserMethod,
       investmentMade: schedule.metadata.investmentMade,
       rescheduledPrincipal: verificationOverrides?.verifiedRescheduledPrincipalOverride ?? schedule.metadata.rescheduledPrincipal,
       openingOutstandingPrincipal: schedule.metadata.openingOutstandingPrincipal,

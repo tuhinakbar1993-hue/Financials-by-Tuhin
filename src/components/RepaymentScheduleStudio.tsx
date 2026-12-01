@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   Upload,
   FileSpreadsheet,
@@ -51,11 +51,21 @@ interface RepaymentScheduleStudioProps {
   companyProfile: CompanyProfile;
   allModelYears: number[];
   parsedSchedule: ParsedRepaymentSchedule | null;
-  onSetParsedSchedule: (schedule: ParsedRepaymentSchedule | null) => void;
+  onSetParsedSchedule: (schedule: ParsedRepaymentSchedule | null, options?: { preserveOverrides?: boolean }) => void;
   scheduleSnapshot: RepaymentScheduleSnapshot | null;
   isScheduleImplemented: boolean;
   lastImplementationResult: ImplementScheduleResult | null;
   debtServiceCoverage: DebtServiceCoverageYear[];
+  scheduleImplOptions?: {
+    autoIncludeScheduleYears: boolean;
+    alignHistoricalScale: boolean;
+    alignCustomHistoricalToSchedule: boolean;
+  };
+  onUpdateScheduleImplOptions?: (opts: {
+    autoIncludeScheduleYears: boolean;
+    alignHistoricalScale: boolean;
+    alignCustomHistoricalToSchedule: boolean;
+  }) => void;
   onImplementRepaymentSchedule: (options: {
     autoIncludeScheduleYears: boolean;
     alignHistoricalScale: boolean;
@@ -104,6 +114,8 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
   isScheduleImplemented,
   lastImplementationResult,
   debtServiceCoverage,
+  scheduleImplOptions,
+  onUpdateScheduleImplOptions,
   onImplementRepaymentSchedule,
   onRevertScheduleSnapshot,
   defaultInterestRatePct = 15.5,
@@ -124,14 +136,26 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [isParsing, setIsParsing] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
+  const [uploadConfirmation, setUploadConfirmation] = useState<string | null>(null);
   const [isDragActive, setIsDragActive] = useState(false);
   const [showPasteDrawer, setShowPasteDrawer] = useState(false);
   const [showGeneratorDrawer, setShowGeneratorDrawer] = useState(false);
   const [pasteText, setPasteText] = useState('');
   const [showInstallmentLedger, setShowInstallmentLedger] = useState(false);
-  const [autoIncludeScheduleYears, setAutoIncludeScheduleYears] = useState(true);
-  const [alignHistoricalScale, setAlignHistoricalScale] = useState(true);
-  const [alignCustomHistoricalToSchedule, setAlignCustomHistoricalToSchedule] = useState(false);
+  const [localImplOptions, setLocalImplOptions] = useState({
+    autoIncludeScheduleYears: true,
+    alignHistoricalScale: true,
+    alignCustomHistoricalToSchedule: false,
+  });
+  const effectiveImplOptions = scheduleImplOptions ?? localImplOptions;
+  const autoIncludeScheduleYears = effectiveImplOptions.autoIncludeScheduleYears;
+  const alignHistoricalScale = effectiveImplOptions.alignHistoricalScale;
+  const alignCustomHistoricalToSchedule = effectiveImplOptions.alignCustomHistoricalToSchedule;
+  const updateImplOption = (patch: Partial<typeof localImplOptions>) => {
+    const next = { ...effectiveImplOptions, ...patch };
+    setLocalImplOptions(next);
+    onUpdateScheduleImplOptions?.(next);
+  };
   const [selectedFacilityId, setSelectedFacilityId] = useState<string>('consolidated');
   const [showRollForwardPanel, setShowRollForwardPanel] = useState<boolean>(true);
   const [showChecklistPanel, setShowChecklistPanel] = useState<boolean>(false);
@@ -154,23 +178,49 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
   const [genFirstDate, setGenFirstDate] = useState('01/01/2027');
   const [genGestationDays, setGenGestationDays] = useState('0');
 
+  useEffect(() => {
+    setSelectedFacilityId('consolidated');
+    setMissingCorrectionsDraft({});
+  }, [
+    parsedSchedule?.metadata.sourceFileName,
+    parsedSchedule?.metadata.uploadedAt,
+    parsedSchedule?.metadata.parserMethod,
+  ]);
+
   const handleFileSelected = async (file: File) => {
     setIsParsing(true);
     setParseError(null);
+    setUploadConfirmation(null);
     try {
       const parsed = await parseUploadedRepaymentSchedule(
         file,
         companyProfile.financialYearEnd,
         allModelYears
       );
-      onSetParsedSchedule(parsed);
-      if (parsed.rows.filter(r => !r.isDisbursement).length === 0) {
-        setParseError(
-          'No repayment installment rows could be identified. Verify headers (EMI Date, Inst. Principal, Inst. Profit) or use the Paste Schedule Table fallback.'
-        );
+      const repCount = parsed.rows.filter(r => !r.isDisbursement).length;
+      if (!parsed.isValid || repCount === 0) {
+        const detail =
+          parsed.validationErrors[0] ||
+          'No valid repayment installment rows could be identified (requires Date, Principal, and Profit/Interest columns).';
+        const preservedNote = parsedSchedule
+          ? ` Your previously active schedule ("${parsedSchedule.metadata.sourceFileName}") remains unchanged.`
+          : '';
+        setParseError(`Could not validate "${file.name}": ${detail}${preservedNote}`);
+        return;
       }
+
+      onSetParsedSchedule(parsed);
+      const yrStart = parsed.annualSummaries[0]?.financialYear ?? '-';
+      const yrEnd = parsed.annualSummaries[parsed.annualSummaries.length - 1]?.financialYear ?? '-';
+      setUploadConfirmation(
+        `Uploaded schedule "${parsed.metadata.sourceFileName}" verified and activated (${repCount} installments across FY ${yrStart}–${yrEnd}, Total Principal ${companyProfile.reportingCurrency} ${fmtAmt(parsed.grandTotalPrincipal)}, Total Profit ${companyProfile.reportingCurrency} ${fmtAmt(parsed.grandTotalProfit)}).`
+      );
     } catch (err) {
-      setParseError(err instanceof Error ? err.message : 'Unable to process the uploaded file.');
+      const msg = err instanceof Error ? err.message : 'Unable to process the uploaded file.';
+      const preservedNote = parsedSchedule
+        ? ` Your previously active schedule ("${parsedSchedule.metadata.sourceFileName}") remains unchanged.`
+        : '';
+      setParseError(`${msg}${preservedNote}`);
     } finally {
       setIsParsing(false);
     }
@@ -195,6 +245,7 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
 
   const handleLoadAttachedSchedule = () => {
     setParseError(null);
+    setUploadConfirmation(null);
     const ref = getAttachedReferenceRepaymentSchedule(
       companyProfile.financialYearEnd,
       allModelYears
@@ -208,16 +259,26 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
       return;
     }
     setParseError(null);
+    setUploadConfirmation(null);
     const parsed = parseRepaymentScheduleText(
       pasteText,
       companyProfile.financialYearEnd,
       allModelYears,
       'Pasted Client Schedule'
     );
-    onSetParsedSchedule(parsed);
-    if (parsed.isValid) {
-      setShowPasteDrawer(false);
+    const repCount = parsed.rows.filter(r => !r.isDisbursement).length;
+    if (!parsed.isValid || repCount === 0) {
+      const detail =
+        parsed.validationErrors[0] ||
+        'No valid installment rows found in pasted text. Verify EMI Date, Principal, and Profit columns.';
+      setParseError(`${detail}${parsedSchedule ? ` Your previously active schedule ("${parsedSchedule.metadata.sourceFileName}") remains unchanged.` : ''}`);
+      return;
     }
+    onSetParsedSchedule(parsed);
+    setUploadConfirmation(
+      `Pasted schedule verified and activated (${repCount} installments, Total Principal ${companyProfile.reportingCurrency} ${fmtAmt(parsed.grandTotalPrincipal)}).`
+    );
+    setShowPasteDrawer(false);
   };
 
   const handleDateFormatChange = (fmt: 'DD/MM/YYYY' | 'MM/DD/YYYY') => {
@@ -229,7 +290,7 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
       allModelYears,
       fmt
     );
-    onSetParsedSchedule(rebuilt);
+    onSetParsedSchedule(rebuilt, { preserveOverrides: true });
   };
 
   const handleUpdateInstallmentCell = (
@@ -269,7 +330,7 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
       allModelYears,
       parsedSchedule.metadata.dateFormatDetected === 'MM/DD/YYYY' ? 'MM/DD/YYYY' : 'DD/MM/YYYY'
     );
-    onSetParsedSchedule(rebuilt);
+    onSetParsedSchedule(rebuilt, { preserveOverrides: true });
   };
 
   const handleAutoRecalculateAll = () => {
@@ -280,7 +341,7 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
       allModelYears,
       parsedSchedule.metadata.dateFormatDetected === 'MM/DD/YYYY' ? 'MM/DD/YYYY' : 'DD/MM/YYYY'
     );
-    onSetParsedSchedule(recalculated);
+    onSetParsedSchedule(recalculated, { preserveOverrides: true });
   };
 
   const handleGenerateSchedule = () => {
@@ -301,6 +362,9 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
       selectedModelYears: allModelYears,
     });
     onSetParsedSchedule(generated);
+    setUploadConfirmation(
+      `Generated schedule verified and activated (${count} installments @ ${rate.toFixed(2)}%, Principal ${companyProfile.reportingCurrency} ${fmtAmt(generated.grandTotalPrincipal)}).`
+    );
     setShowGeneratorDrawer(false);
   };
 
@@ -503,6 +567,7 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
               onClick={() => {
                 onSetParsedSchedule(null);
                 setParseError(null);
+                setUploadConfirmation(null);
               }}
               className="p-2 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 bg-white border border-slate-300 transition-colors"
               title="Clear uploaded schedule preview"
@@ -550,7 +615,7 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
         </div>
       )}
 
-      {/* Automated Schedule Generator Drawer (Exact 9-Column ABABIL Format) */}
+      {/* Automated Schedule Generator Drawer */}
       {showGeneratorDrawer && (
         <div className="p-4 bg-emerald-50/55 border border-emerald-200 rounded-xl space-y-3 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -671,18 +736,98 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
 
       {/* Parse Error Banner */}
       {parseError && (
-        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-300 text-rose-800 text-xs flex items-start gap-2.5">
-          <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-          <div>
-            <span className="font-bold">Extraction Issue: </span>
-            <span>{parseError}</span>
+        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-300 text-rose-800 text-xs flex items-start justify-between gap-2.5">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <div>
+              <span className="font-bold">Upload Validation Error: </span>
+              <span>{parseError}</span>
+            </div>
           </div>
+          <button
+            type="button"
+            onClick={() => setParseError(null)}
+            className="text-rose-600 hover:text-rose-900 p-0.5 rounded"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Upload Confirmation Banner */}
+      {uploadConfirmation && (
+        <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-950 text-xs flex items-start justify-between gap-2.5">
+          <div className="flex items-start gap-2.5">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            <div>
+              <span className="font-bold">Schedule Extracted &amp; Synchronized: </span>
+              <span>{uploadConfirmation}</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setUploadConfirmation(null)}
+            className="text-emerald-700 hover:text-emerald-950 p-0.5 rounded"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
       {/* Extracted Schedule Preview, Validation & Implement CTA */}
       {parsedSchedule && (
         <div className="space-y-4 border-t border-slate-200 pt-4">
+          {/* Active Data Source Verification Strip */}
+          {(() => {
+            const pm = parsedSchedule.metadata.parserMethod;
+            const isDefaultRef = pm === 'ababil-reference';
+            const sourceLabel = isDefaultRef
+              ? 'Built-in Default Reference (ABABIL)'
+              : pm === 'manual-paste'
+              ? 'User Pasted Schedule'
+              : pm === 'generated'
+              ? 'Generated Amortization Schedule'
+              : 'Active User-Uploaded Schedule';
+            const repRowsCount = parsedSchedule.rows.filter(r => !r.isDisbursement).length;
+            const firstYr = parsedSchedule.annualSummaries[0]?.financialYear ?? '-';
+            const lastYr = parsedSchedule.annualSummaries[parsedSchedule.annualSummaries.length - 1]?.financialYear ?? '-';
+            const dispRate =
+              loanVerificationOverrides.applicableInterestRatePct ??
+              parsedSchedule.metadata.annualProfitRatePct ??
+              parsedSchedule.metadata.impliedAnnualProfitRatePct ??
+              defaultInterestRatePct;
+            return (
+              <div
+                className={`px-3.5 py-2.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                  isDefaultRef
+                    ? 'bg-sky-50/85 border-sky-300 text-sky-950'
+                    : 'bg-emerald-50/80 border-emerald-300 text-emerald-950'
+                }`}
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider border ${
+                      isDefaultRef
+                        ? 'bg-sky-100 text-sky-900 border-sky-300'
+                        : 'bg-emerald-600 text-white border-emerald-600'
+                    }`}
+                  >
+                    {sourceLabel}
+                  </span>
+                  <span className="font-mono font-bold">{parsedSchedule.metadata.sourceFileName}</span>
+                  <span className="text-[11px] opacity-80">
+                    ({pm} · {repRowsCount} installments · FY {firstYr}–{lastYr} · {dispRate.toFixed(2)}% p.a.
+                    {parsedSchedule.metadata.effectiveDate ? ` · Eff. ${parsedSchedule.metadata.effectiveDate}` : ''})
+                  </span>
+                </div>
+                {parsedSchedule.metadata.uploadedAt && (
+                  <span className="text-[10px] font-mono opacity-75">
+                    Loaded {new Date(parsedSchedule.metadata.uploadedAt).toLocaleTimeString()}
+                  </span>
+                )}
+              </div>
+            );
+          })()}
           {/* Metadata KPI Bar */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
             <div className="p-3 bg-slate-50/90 border border-slate-200 rounded-xl">
@@ -1267,7 +1412,8 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
                 </table>
               </div>
               <div className="px-4 py-2 bg-slate-50 border-t border-slate-200 text-[10px] text-slate-500 font-sans">
-                {parsedSchedule.metadata.preparedByNote || 'Prepared By : ABABIL, Developed By : Millennium Information Solution Limited'}
+                {parsedSchedule.metadata.preparedByNote ||
+                  `Data Source: ${parsedSchedule.metadata.sourceFileName} (${parsedSchedule.metadata.parserMethod})`}
               </div>
             </div>
           )}
@@ -1279,7 +1425,7 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
                 <input
                   type="checkbox"
                   checked={autoIncludeScheduleYears}
-                  onChange={(e) => setAutoIncludeScheduleYears(e.target.checked)}
+                  onChange={(e) => updateImplOption({ autoIncludeScheduleYears: e.target.checked })}
                   className="rounded border-slate-300 bg-white text-emerald-600 focus:ring-emerald-500"
                 />
                 <span>Auto-include all schedule years in selected horizon</span>
@@ -1289,7 +1435,7 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
                 <input
                   type="checkbox"
                   checked={alignHistoricalScale}
-                  onChange={(e) => setAlignHistoricalScale(e.target.checked)}
+                  onChange={(e) => updateImplOption({ alignHistoricalScale: e.target.checked })}
                   className="rounded border-slate-300 bg-white text-emerald-600 focus:ring-emerald-500"
                 />
                 <span>Proportionately align business scale if capacity lift &gt; 1.5x</span>
@@ -1302,7 +1448,7 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
                 <input
                   type="checkbox"
                   checked={alignCustomHistoricalToSchedule}
-                  onChange={(e) => setAlignCustomHistoricalToSchedule(e.target.checked)}
+                  onChange={(e) => updateImplOption({ alignCustomHistoricalToSchedule: e.target.checked })}
                   className="rounded border-slate-300 bg-white text-emerald-600 focus:ring-emerald-500"
                 />
                 <span>Align existing historical Loan &amp; Finance Cost to Disbursement Date timeline</span>

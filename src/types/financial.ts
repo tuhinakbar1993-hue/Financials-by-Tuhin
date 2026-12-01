@@ -627,6 +627,7 @@ export interface RepaymentScheduleMetadata {
   facilityName?: string;
   dateFormatDetected: 'DD/MM/YYYY' | 'MM/DD/YYYY' | 'YYYY-MM-DD' | 'EXCEL_SERIAL';
   uploadedAt: string;
+  isDefaultAttachedSchedule?: boolean;
 }
 
 export interface RepaymentScheduleMissingField {

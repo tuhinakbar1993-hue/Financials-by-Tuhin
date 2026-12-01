@@ -1,5 +1,5 @@
 import * as XLSX from 'xlsx';
-import * as pdfjsLib from 'pdfjs-dist';
+import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import {
   AnnualRepaymentSummary,
   LoanFacilitySchedule,
@@ -23,7 +23,7 @@ export function normalizeRepaymentInterval(raw?: string): string | undefined {
 
 if (typeof window !== 'undefined' && pdfjsLib.GlobalWorkerOptions) {
   pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-    'pdfjs-dist/build/pdf.worker.min.mjs',
+    'pdfjs-dist/legacy/build/pdf.worker.min.mjs',
     import.meta.url
   ).toString();
 }
@@ -839,15 +839,15 @@ export function rebuildScheduleSummaries(
           // Avoid leaking overall consolidated stated totals onto individual facility slices
           statedTotalPrincipal: undefined,
           statedTotalProfit: undefined,
-          investmentMade: idx === 0 && !rows.some(r => r.facilityId === fId && r.isDisbursement && r.balance > 0)
-            ? undefined
-            : undefined,
+          rescheduledPrincipal: undefined,
+          openingOutstandingPrincipal: undefined,
+          investmentMade: undefined,
         };
     return buildSingleFacilitySchedule(
       fId,
       group.name,
       group.rows,
-      isSingle ? metadata : { ...fMeta, rescheduledPrincipal: undefined, openingOutstandingPrincipal: undefined, investmentMade: undefined },
+      fMeta,
       financialYearEnd,
       selectedModelYears,
       effectiveFmt,
@@ -1324,17 +1324,121 @@ type ColumnRole =
 function matchColumnRole(headerText: string): ColumnRole | null {
   const norm = normalizeHeader(headerText);
   if (!norm) return null;
-  if (norm.includes('event') || norm === 'sl' || norm === 'slno' || norm === 'instno' || norm === 'no') return 'eventType';
-  if (norm.includes('emidate') || norm.includes('duedate') || norm.includes('installmentdate') || norm.includes('repaymentdate') || norm === 'date') return 'emiDate';
-  if (norm.includes('instprincipal') || norm === 'principal' || norm.includes('principalpaid') || norm.includes('principalamount')) return 'instPrincipal';
-  if (norm.includes('instprofit') || norm === 'profit' || norm === 'interest' || norm.includes('profitamount') || norm.includes('interestamount') || norm.includes('markup')) return 'instProfit';
+  if (
+    norm.includes('event') ||
+    norm === 'sl' ||
+    norm === 'slno' ||
+    norm === 'serial' ||
+    norm === 'instno' ||
+    norm === 'instalmentno' ||
+    norm === 'installmentno' ||
+    norm === 'installmentnumber' ||
+    norm === 'instalmentnumber' ||
+    norm === 'paymentno' ||
+    norm === 'period' ||
+    norm === 'particulars' ||
+    norm === 'description' ||
+    norm === 'no'
+  ) {
+    return 'eventType';
+  }
+  if (
+    norm.includes('emidate') ||
+    norm.includes('duedate') ||
+    norm.includes('paymentdate') ||
+    norm.includes('scheduledate') ||
+    norm.includes('repaymentdate') ||
+    norm.includes('repaymentscheduledate') ||
+    norm.includes('installmentdate') ||
+    norm.includes('instalmentdate') ||
+    norm.includes('installmentduedate') ||
+    norm.includes('instalmentduedate') ||
+    norm.includes('valuedate') ||
+    norm === 'date'
+  ) {
+    return 'emiDate';
+  }
+  if (
+    norm.includes('instprincipal') ||
+    norm.includes('instalmentprincipal') ||
+    norm.includes('installmentprincipal') ||
+    norm === 'principal' ||
+    norm === 'principaltk' ||
+    norm === 'principalbdt' ||
+    norm.includes('principalpaid') ||
+    norm.includes('principalamount') ||
+    norm.includes('principalrepayment') ||
+    norm.includes('principalpayment') ||
+    norm.includes('principalcomponent') ||
+    norm.includes('principalportion') ||
+    norm.includes('scheduledprincipal') ||
+    norm.includes('capitalrepayment')
+  ) {
+    return 'instPrincipal';
+  }
+  if (
+    norm.includes('instprofit') ||
+    norm.includes('instalmentprofit') ||
+    norm.includes('installmentprofit') ||
+    norm === 'profit' ||
+    norm === 'interest' ||
+    norm.includes('profitamount') ||
+    norm.includes('profitpaid') ||
+    norm.includes('profitrepayment') ||
+    norm.includes('profitcomponent') ||
+    norm.includes('interestamount') ||
+    norm.includes('interestpaid') ||
+    norm.includes('interestpayment') ||
+    norm.includes('interestcomponent') ||
+    norm.includes('interestportion') ||
+    norm.includes('scheduledinterest') ||
+    norm === 'markup' ||
+    norm === 'markupamount' ||
+    norm === 'financecost'
+  ) {
+    return 'instProfit';
+  }
   if (norm.includes('gestationpayment') || norm === 'gestation') return 'gestationPayment';
   if (norm.includes('overduegest')) return 'overdueGestation';
-  if (norm.includes('overdueprofit')) return 'overdueProfit';
-  if (norm === 'balance' || norm.includes('closingbalance') || norm.includes('outstanding') || norm.includes('principalbalance')) return 'balance';
-  if (norm === 'total' || norm === 'emi' || norm === 'installment' || norm.includes('totalpayment')) return 'total';
+  if (norm.includes('overdueprofit') || norm.includes('overdueinterest')) return 'overdueProfit';
+  if (
+    norm === 'balance' ||
+    norm === 'balancetk' ||
+    norm === 'balancebdt' ||
+    norm.includes('closingbalance') ||
+    norm.includes('endingbalance') ||
+    norm.includes('remainingbalance') ||
+    norm.includes('closingprincipal') ||
+    norm.includes('loanbalance') ||
+    norm.includes('outstanding') ||
+    norm.includes('principalbalance')
+  ) {
+    return 'balance';
+  }
+  if (
+    norm === 'total' ||
+    norm === 'emi' ||
+    norm === 'emiamount' ||
+    norm === 'installment' ||
+    norm === 'instalment' ||
+    norm.includes('totalinstallment') ||
+    norm.includes('totalinstalment') ||
+    norm.includes('installmentamount') ||
+    norm.includes('instalmentamount') ||
+    norm.includes('monthlyinstallment') ||
+    norm.includes('monthlyinstalment') ||
+    norm.includes('totalpayment') ||
+    norm.includes('paymentamount') ||
+    norm.includes('totalrepayment') ||
+    norm === 'totalemi' ||
+    norm === 'totaldue'
+  ) {
+    return 'total';
+  }
   return null;
 }
+
+const METADATA_DATE_PATTERN = /(\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{4}-\d{2}-\d{2}|[0-9]{1,2}[-\s/][A-Za-z]{3,9}[-\s/,]+\d{2,4})/;
 
 function extractFacilityHeaderMetadata(lineJoined: string) {
   const out: Partial<RepaymentScheduleMetadata> = {};
@@ -1347,9 +1451,9 @@ function extractFacilityHeaderMetadata(lineJoined: string) {
   );
   if (openOutM) out.openingOutstandingPrincipal = parseScheduleNumber(openOutM[1]);
   const invM = lineJoined.match(
-    /investment\s*made\s*(?:\([^)]*\))?\s*[:\-–=]*\s*(?:BDT|Tk\.?|USD|EUR|GBP|INR|AED|[৳$€£])?\s*(\d[\d,]*(?:\.\d+)?)(?![A-Za-z])/i
+    /(?:investment\s*made|loan\s*(?:amount|principal)|facility\s*amount|disbursed\s*amount|amount\s*financed|principal\s*amount)\s*(?:\([^)]*\))?\s*[:\-–=]*\s*(?:BDT|Tk\.?|USD|EUR|GBP|INR|AED|[৳$€£])?\s*(\d[\d,]*(?:\.\d+)?)(?![A-Za-z])/i
   );
-  if (invM) {
+  if (invM && !/original\s*loan\s*amount/i.test(lineJoined)) {
     out.investmentMade = parseScheduleNumber(invM[1]);
   }
   const reschM = lineJoined.match(
@@ -1360,24 +1464,39 @@ function extractFacilityHeaderMetadata(lineJoined: string) {
     out.rescheduledPrincipal = val;
     if (out.investmentMade === undefined) out.investmentMade = val;
   }
-  const intM = lineJoined.match(/(?:installment\s*frequency|frequency|interval)\s*:?\s*([A-Za-z-]+)/i);
+  const intM = lineJoined.match(/(?:install?ment\s*frequency|repayment\s*frequency|frequency|interval)\s*[:\-–=]?\s*([A-Za-z-]+)/i);
   if (intM) out.interval = normalizeRepaymentInterval(intM[1]);
-  const numM = lineJoined.match(/number\s*of\s*installment(?:s)?\s*:?\s*(\d+)/i);
+  const numM = lineJoined.match(/(?:number\s*of\s*install?ment(?:s)?|no\.?\s*of\s*install?ment(?:s)?|total\s*install?ment(?:s)?|tenor\s*(?:\(months\))?)\s*[:\-–=]?\s*(\d+)/i);
   if (numM) out.numberOfInstallments = Number(numM[1]);
-  const gestM = lineJoined.match(/gestation\s*period\s*:?\s*([0-9]+\s*(?:days?|months?|years?)?)/i);
+  const gestM = lineJoined.match(/gestation\s*period\s*[:\-–=]?\s*([0-9]+\s*(?:days?|months?|years?)?)/i);
   if (gestM) out.gestationPeriod = gestM[1].trim();
-  const disbM = lineJoined.match(/(?:rescheduling\s*(?:effective\s*)?date|effective\s*date|disbursement\s*date)\s*:?\s*(\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{4}-\d{2}-\d{2}|[0-9]{1,2}[-\s/][A-Za-z]{3,9}[-\s/,]+\d{2,4})/i);
+  const disbM = lineJoined.match(
+    new RegExp(
+      `(?:rescheduling\\s*(?:effective\\s*)?date|effective\\s*date|disbursement\\s*date|sanction\\s*date|loan\\s*date|value\\s*date)\\s*[:\\-–=]?\\s*${METADATA_DATE_PATTERN.source}`,
+      'i'
+    )
+  );
   if (disbM) {
     if (/effective|reschedul/i.test(disbM[0])) out.effectiveDate = disbM[1].trim();
     out.disbursementDate = disbM[1].trim();
   }
-  const firstM = lineJoined.match(/(?:1st\s*installment\s*date|repayment\s*commencement\s*date|commencement\s*date)\s*:?\s*(\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{4}-\d{2}-\d{2}|[0-9]{1,2}[-\s/][A-Za-z]{3,9}[-\s/,]+\d{2,4})/i);
+  const firstM = lineJoined.match(
+    new RegExp(
+      `(?:1st\\s*install?ment\\s*date|first\\s*(?:install?ment|repayment|payment)\\s*date|repayment\\s*commencement\\s*date|commencement\\s*date|start\\s*date)\\s*[:\\-–=]?\\s*${METADATA_DATE_PATTERN.source}`,
+      'i'
+    )
+  );
   if (firstM) out.firstInstallmentDate = firstM[1].trim();
-  const expM = lineJoined.match(/(?:expiry\s*date|final\s*(?:repayment|maturity)\s*date|maturity\s*date)\s*:?\s*(\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{4}-\d{2}-\d{2}|[0-9]{1,2}[-\s/][A-Za-z]{3,9}[-\s/,]+\d{2,4})/i);
+  const expM = lineJoined.match(
+    new RegExp(
+      `(?:expiry\\s*date|final\\s*(?:repayment|maturity)\\s*date|maturity\\s*date|end\\s*date)\\s*[:\\-–=]?\\s*${METADATA_DATE_PATTERN.source}`,
+      'i'
+    )
+  );
   if (expM) out.expiryDate = expM[1].trim();
-  const minM = lineJoined.match(/last\s*installment\s*size\s*minimized\s*:?\s*(yes|no)/i);
+  const minM = lineJoined.match(/last\s*install?ment\s*size\s*minimized\s*:?\s*(yes|no)/i);
   if (minM) out.lastInstallmentMinimized = minM[1];
-  const rateM = lineJoined.match(/(?:interest\s*rate|profit\s*rate|rate\s*of\s*(?:interest|profit)|markup\s*rate|annual\s*(?:interest|profit)\s*rate|applicable\s*(?:interest|profit)\s*rate)\s*(?:\(%\s*(?:p\.?a\.?)?\)|%)?\s*:?\s*(\d{1,2}(?:\.\d{1,4})?)\s*%?/i);
+  const rateM = lineJoined.match(/(?:interest\s*rate|profit\s*rate|rate\s*of\s*(?:interest|profit)|markup\s*rate|annual\s*(?:interest|profit)\s*rate|applicable\s*(?:interest|profit)\s*rate)\s*(?:\(%\s*(?:p\.?a\.?)?\)|%)?\s*[:\-–=]?\s*(\d{1,2}(?:\.\d{1,4})?)\s*%?/i);
   if (rateM) {
     const rateVal = Number(rateM[1]);
     if (Number.isFinite(rateVal) && rateVal > 0 && rateVal <= 45) {
@@ -1385,10 +1504,25 @@ function extractFacilityHeaderMetadata(lineJoined: string) {
     }
   }
   const facM = lineJoined.match(/(?:facility\s*(?:name|id)?|loan\s*account|term\s*loan)\s*(?:#|no\.?|:)?\s*([A-Za-z0-9\-\/\s]{2,40})/i);
-  if (facM && !/repayment|schedule|date|principal|profit/i.test(facM[1])) {
+  if (facM && !/repayment|schedule|date|principal|profit|amount/i.test(facM[1])) {
     out.facilityName = facM[1].trim();
   }
   return out;
+}
+
+function isMetadataOrFooterLine(lineJoined: string): boolean {
+  const s = lineJoined.trim();
+  if (!s) return true;
+  if (/^\s*page\s+\d+\s*(?:of\s*\d+)?\s*$/i.test(s)) return true;
+  if (/^\s*prepared\s*by\s*:/i.test(s)) return true;
+  if (
+    /^\s*(?:original\s*loan\s*amount|sanctioned\s*(?:limit|amount)|opening\s*outstanding\s*principal|rescheduled\s*(?:principal|loan|amount)|investment\s*made|install?ment\s*frequency|repayment\s*frequency|number\s*of\s*install?ments?|gestation\s*period|disbursement\s*date|effective\s*date|rescheduling\s*(?:effective\s*)?date|1st\s*install?ment\s*date|first\s*(?:install?ment|repayment|payment)\s*date|commencement\s*date|expiry\s*date|maturity\s*date|last\s*install?ment\s*size\s*minimized|applicable\s*(?:interest|profit)\s*rate|interest\s*rate|profit\s*rate|print\s*date|generated\s*on)\s*[:\-–=]/i.test(
+      s
+    )
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function parseRowsFromStringMatrix(
@@ -1428,6 +1562,7 @@ function parseRowsFromStringMatrix(
   let metaExpiryDate = metadataBase.expiryDate;
   let metaLastMin = metadataBase.lastInstallmentMinimized;
   let metaAnnualRate = metadataBase.annualProfitRatePct;
+  let metaPreparedByNote = metadataBase.preparedByNote;
   let statedTotalPrincipal = metadataBase.statedTotalPrincipal;
   let statedTotalProfit = metadataBase.statedTotalProfit;
 
@@ -1441,6 +1576,11 @@ function parseRowsFromStringMatrix(
     const joined = row.join(' ').trim();
     if (!joined) continue;
 
+    if (/Prepared\s*By\s*:/i.test(joined)) {
+      metaPreparedByNote = joined.replace(/\s+/g, ' ').trim();
+      continue;
+    }
+
     // Detect explicit Facility section delimiter (e.g., "Facility 2: Machinery Loan" or "Term Loan - II")
     const explicitFacilityBanner = joined.match(/^\s*(?:facility\s*(?:#|\d+|no\.?)?\s*[:\-–]\s*.+|term\s*loan\s*(?:ii|iii|iv|\d+|[:\-–]).+|loan\s*account\s*(?:#|no\.?)?\s*[:\-–]\s*.+)\s*$/i);
     if (explicitFacilityBanner && currentFacilityHasRows) {
@@ -1452,10 +1592,22 @@ function parseRowsFromStringMatrix(
       continue;
     }
 
-    // Check if row is a table header row
+    // Check if row is a table header row (support already-normalized role headers or raw text headers)
     const candidateMap: Partial<Record<ColumnRole, number>> = {};
+    const knownRoles = new Set<ColumnRole>([
+      'eventType',
+      'emiDate',
+      'instPrincipal',
+      'instProfit',
+      'gestationPayment',
+      'overdueGestation',
+      'overdueProfit',
+      'balance',
+      'total',
+    ]);
     row.forEach((cell, cIdx) => {
-      const role = matchColumnRole(cell);
+      const trimmedCell = cell.trim() as ColumnRole;
+      const role = knownRoles.has(trimmedCell) ? trimmedCell : matchColumnRole(cell);
       if (role && candidateMap[role] === undefined) {
         candidateMap[role] = cIdx;
       }
@@ -1464,7 +1616,6 @@ function parseRowsFromStringMatrix(
       candidateMap.emiDate !== undefined &&
       (candidateMap.instPrincipal !== undefined || candidateMap.instProfit !== undefined)
     ) {
-      // If we encounter a brand-new header after a Total footer and explicit facility context, or keep same page header
       if (headerIdx === -1) {
         headerIdx = r;
         colMap = candidateMap;
@@ -1513,6 +1664,7 @@ function parseRowsFromStringMatrix(
       currentFacilityName = parsedMeta.facilityName;
     }
 
+    if (isMetadataOrFooterLine(joined)) continue;
     if (headerIdx !== -1 && r < headerIdx) continue;
 
     // Check Total footer row
@@ -1531,7 +1683,13 @@ function parseRowsFromStringMatrix(
     if (headerIdx !== -1 && r > headerIdx) {
       const eventType =
         colMap.eventType !== undefined ? (row[colMap.eventType] || '').trim() : `Repayment ${rawRowsToParse.length + 1}`;
-      const dateRaw = colMap.emiDate !== undefined ? (row[colMap.emiDate] || '').trim() : '';
+      let dateRaw = colMap.emiDate !== undefined ? (row[colMap.emiDate] || '').trim() : '';
+      // Convert unformatted 5-digit Excel serial strings found strictly in the identified EMI Date column
+      if (/^\d{5}(?:\.\d+)?$/.test(dateRaw)) {
+        const serialNum = Number(dateRaw);
+        const serialIso = parseScheduleDate(serialNum, 'EXCEL_SERIAL');
+        if (serialIso) dateRaw = serialIso;
+      }
       const isDisb = /disburs|effective/i.test(eventType);
       const instPrincipal = colMap.instPrincipal !== undefined ? parseScheduleNumber(row[colMap.instPrincipal]) : 0;
       const instProfit = colMap.instProfit !== undefined ? parseScheduleNumber(row[colMap.instProfit]) : 0;
@@ -1572,10 +1730,11 @@ function parseRowsFromStringMatrix(
       );
       if (dateCellIdx !== -1) {
         const numsAfter = row.slice(dateCellIdx + 1).map(c => parseScheduleNumber(c));
+        const hasPositiveAmount = numsAfter.some(n => n > 0);
         const labelBefore = row.slice(0, dateCellIdx).join(' ').trim();
         const isHeaderMetadataDateRow =
-          numsAfter.length === 0 &&
-          /(?:disbursement|effective|rescheduling|1st\s*installment|first\s*installment|commencement|expiry|maturity)\s*date/i.test(
+          !hasPositiveAmount ||
+          /(?:disbursement|effective|rescheduling|sanction|loan|agreement|approval|value|start|end|print|issue|1st\s*install?ment|first\s*(?:install?ment|repayment|payment)|commencement|expiry|maturity)\s*date/i.test(
             labelBefore
           );
         if (isHeaderMetadataDateRow) continue;
@@ -1652,6 +1811,7 @@ function parseRowsFromStringMatrix(
       firstInstallmentDate: metaFirstDate,
       expiryDate: metaExpiryDate,
       lastInstallmentMinimized: metaLastMin,
+      preparedByNote: metaPreparedByNote,
       annualProfitRatePct: metaAnnualRate,
       statedTotalPrincipal: facilityCounter > 1 ? undefined : statedTotalPrincipal,
       statedTotalProfit: facilityCounter > 1 ? undefined : statedTotalProfit,
@@ -1671,11 +1831,15 @@ export async function parseRepaymentSchedulePDF(
   selectedModelYears: number[]
 ): Promise<ParsedRepaymentSchedule> {
   const buf = await file.arrayBuffer();
-  const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
+  const pdf = await pdfjsLib.getDocument({
+    data: new Uint8Array(buf),
+    verbosity: 0,
+  }).promise;
 
   interface PdfTextNode {
     x: number;
     y: number;
+    width: number;
     str: string;
   }
 
@@ -1700,7 +1864,7 @@ export async function parseRepaymentSchedulePDF(
 
   const extractNodesIntoMatrix = (pageNodes: PdfTextNode[]) => {
     // Cluster nodes into horizontal rows by Y coordinate (within +-4.0pt)
-    const rowBuckets: { y: number; nodes: GridCell[] }[] = [];
+    const rowBuckets: { y: number; nodes: (GridCell & { width: number })[] }[] = [];
     for (const node of pageNodes) {
       if (!node.str.trim()) continue;
       let bucket = rowBuckets.find(b => Math.abs(b.y - node.y) <= 4.0);
@@ -1708,7 +1872,7 @@ export async function parseRepaymentSchedulePDF(
         bucket = { y: node.y, nodes: [] };
         rowBuckets.push(bucket);
       }
-      bucket.nodes.push({ x: node.x, text: node.str.trim() });
+      bucket.nodes.push({ x: node.x, width: node.width, text: node.str.trim() });
     }
 
     // Sort top-to-bottom (higher PDF Y = top of page)
@@ -1716,11 +1880,14 @@ export async function parseRepaymentSchedulePDF(
 
     for (const bucket of rowBuckets) {
       bucket.nodes.sort((a, b) => a.x - b.x);
-      const mergedCells: GridCell[] = [];
+      const mergedCells: (GridCell & { width: number })[] = [];
       for (const cell of bucket.nodes) {
         const last = mergedCells[mergedCells.length - 1];
-        if (last && cell.x - (last.x + last.text.length * 3.8) < 10) {
+        const lastEnd = last ? last.x + (last.width > 0 ? last.width : last.text.length * 4.0) : 0;
+        if (last && cell.x - lastEnd < 5.5) {
+          const newEnd = Math.max(lastEnd, cell.x + (cell.width > 0 ? cell.width : cell.text.length * 4.0));
           last.text = `${last.text} ${cell.text}`.trim();
+          last.width = newEnd - last.x;
         } else {
           mergedCells.push({ ...cell });
         }
@@ -1728,21 +1895,22 @@ export async function parseRepaymentSchedulePDF(
 
       const lineJoined = mergedCells.map(c => c.text).join(' ');
       const parsedMeta = extractFacilityHeaderMetadata(lineJoined);
-      if (parsedMeta.originalLoanAmount !== undefined) metaOriginalLoan = parsedMeta.originalLoanAmount;
-      if (parsedMeta.openingOutstandingPrincipal !== undefined) metaOpeningOutstanding = parsedMeta.openingOutstandingPrincipal;
-      if (parsedMeta.rescheduledPrincipal !== undefined) metaRescheduledPrincipal = parsedMeta.rescheduledPrincipal;
-      if (parsedMeta.investmentMade !== undefined) metaInvestment = parsedMeta.investmentMade;
-      if (parsedMeta.interval) metaInterval = parsedMeta.interval;
-      if (parsedMeta.numberOfInstallments !== undefined) metaNumInst = parsedMeta.numberOfInstallments;
-      if (parsedMeta.gestationPeriod) metaGestationPeriod = parsedMeta.gestationPeriod;
-      if (parsedMeta.disbursementDate) metaDisbDate = parsedMeta.disbursementDate;
-      if (parsedMeta.effectiveDate) metaEffectiveDate = parsedMeta.effectiveDate;
-      if (parsedMeta.firstInstallmentDate) metaFirstDate = parsedMeta.firstInstallmentDate;
-      if (parsedMeta.expiryDate) metaExpiryDate = parsedMeta.expiryDate;
-      if (parsedMeta.lastInstallmentMinimized) metaLastMin = parsedMeta.lastInstallmentMinimized;
-      if (parsedMeta.annualProfitRatePct !== undefined) metaAnnualRate = parsedMeta.annualProfitRatePct;
+      if (parsedMeta.originalLoanAmount !== undefined && metaOriginalLoan === undefined) metaOriginalLoan = parsedMeta.originalLoanAmount;
+      if (parsedMeta.openingOutstandingPrincipal !== undefined && metaOpeningOutstanding === undefined) metaOpeningOutstanding = parsedMeta.openingOutstandingPrincipal;
+      if (parsedMeta.rescheduledPrincipal !== undefined && metaRescheduledPrincipal === undefined) metaRescheduledPrincipal = parsedMeta.rescheduledPrincipal;
+      if (parsedMeta.investmentMade !== undefined && metaInvestment === undefined) metaInvestment = parsedMeta.investmentMade;
+      if (parsedMeta.interval && !metaInterval) metaInterval = parsedMeta.interval;
+      if (parsedMeta.numberOfInstallments !== undefined && metaNumInst === undefined) metaNumInst = parsedMeta.numberOfInstallments;
+      if (parsedMeta.gestationPeriod && !metaGestationPeriod) metaGestationPeriod = parsedMeta.gestationPeriod;
+      if (parsedMeta.disbursementDate && !metaDisbDate) metaDisbDate = parsedMeta.disbursementDate;
+      if (parsedMeta.effectiveDate && !metaEffectiveDate) metaEffectiveDate = parsedMeta.effectiveDate;
+      if (parsedMeta.firstInstallmentDate && !metaFirstDate) metaFirstDate = parsedMeta.firstInstallmentDate;
+      if (parsedMeta.expiryDate && !metaExpiryDate) metaExpiryDate = parsedMeta.expiryDate;
+      if (parsedMeta.lastInstallmentMinimized && !metaLastMin) metaLastMin = parsedMeta.lastInstallmentMinimized;
+      if (parsedMeta.annualProfitRatePct !== undefined && metaAnnualRate === undefined) metaAnnualRate = parsedMeta.annualProfitRatePct;
       if (/Prepared\s*By\s*:/i.test(lineJoined)) {
         metaPreparedByNote = lineJoined.trim();
+        continue;
       }
 
       // Preserve explicit Facility banners in matrix for multi-facility PDF parsing
@@ -1755,9 +1923,14 @@ export async function parseRepaymentSchedulePDF(
       const matchedCols: { role: ColumnRole; x: number; text: string }[] = [];
       for (const c of mergedCells) {
         const role = matchColumnRole(c.text);
-        if (role) matchedCols.push({ role, x: c.x, text: c.text });
+        if (role && !matchedCols.some(m => m.role === role)) {
+          matchedCols.push({ role, x: c.x, text: c.text });
+        }
       }
-      if (matchedCols.some(m => m.role === 'emiDate') && (matchedCols.some(m => m.role === 'instPrincipal') || matchedCols.some(m => m.role === 'instProfit'))) {
+      if (
+        matchedCols.some(m => m.role === 'emiDate') &&
+        (matchedCols.some(m => m.role === 'instPrincipal') || matchedCols.some(m => m.role === 'instProfit'))
+      ) {
         matchedCols.sort((a, b) => a.x - b.x);
         headerColumnRanges = matchedCols.map((col, idx) => {
           const prevX = idx > 0 ? (matchedCols[idx - 1].x + col.x) / 2 : -1e6;
@@ -1770,9 +1943,13 @@ export async function parseRepaymentSchedulePDF(
           };
         });
 
-        if (allMatrixRows.length === 0) {
-          allMatrixRows.push(headerColumnRanges.map(h => h.role));
-        }
+        // Always emit column role header row (even after facility banners or on continuation pages)
+        allMatrixRows.push(headerColumnRanges.map(h => h.role));
+        continue;
+      }
+
+      // Skip repeated Page 2+ metadata/header/footer lines so they never parse as phantom installment rows
+      if (isMetadataOrFooterLine(lineJoined)) {
         continue;
       }
 
@@ -1811,10 +1988,11 @@ export async function parseRepaymentSchedulePDF(
       const tc = await page.getTextContent();
       return tc.items
         .map(item => {
-          const anyItem = item as { str?: string; transform?: number[] };
+          const anyItem = item as { str?: string; transform?: number[]; width?: number };
           return {
             x: anyItem.transform?.[4] ?? 0,
             y: anyItem.transform?.[5] ?? 0,
+            width: anyItem.width ?? 0,
             str: anyItem.str ?? '',
           };
         })
@@ -1855,28 +2033,84 @@ export async function parseRepaymentSchedulePDF(
 
 // ---------------- EXCEL & CSV EXTRACTION (MULTI-SHEET & MULTI-FACILITY SAFE) ---------------- //
 
+function looksLikeExcelDateFormat(z?: string): boolean {
+  if (!z) return false;
+  const ssf =
+    (XLSX as unknown as { SSF?: typeof XLSX.SSF; default?: { SSF?: typeof XLSX.SSF } }).SSF ||
+    (XLSX as unknown as { default?: { SSF?: typeof XLSX.SSF } }).default?.SSF;
+  if (ssf && typeof ssf.is_date === 'function') {
+    return ssf.is_date(String(z));
+  }
+  const stripped = String(z).replace(/"[^"]*"|\[[^\]]*\]|\\./g, '');
+  return /[dy]/i.test(stripped) && /[m]/i.test(stripped) && !/[#0?]/.test(stripped);
+}
+
+function decodeExcelSerialNumber(serial: number): string | null {
+  const ssf =
+    (XLSX as unknown as { SSF?: typeof XLSX.SSF; default?: { SSF?: typeof XLSX.SSF } }).SSF ||
+    (XLSX as unknown as { default?: { SSF?: typeof XLSX.SSF } }).default?.SSF;
+  if (ssf && typeof ssf.parse_date_code === 'function') {
+    const parsedCode = ssf.parse_date_code(serial);
+    if (parsedCode && isValidYMD(parsedCode.y, parsedCode.m, parsedCode.d)) {
+      return toISO(parsedCode.y, parsedCode.m, parsedCode.d);
+    }
+  }
+  return parseScheduleDate(serial, 'EXCEL_SERIAL');
+}
+
+function buildSpreadsheetStringMatrix(sheet: XLSX.WorkSheet): string[][] {
+  const ref = sheet['!ref'];
+  if (!ref) return [];
+  const rawMatrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: true, defval: '' });
+  const formattedMatrix = XLSX.utils.sheet_to_json<string[]>(sheet, { header: 1, raw: false, defval: '' });
+
+  return rawMatrix.map((row, rIdx) =>
+    (row || []).map((cell, cIdx) => {
+      const addr = XLSX.utils.encode_cell({ r: rIdx, c: cIdx });
+      const cellObj = sheet[addr] as XLSX.CellObject | undefined;
+      const fmtText = String(formattedMatrix[rIdx]?.[cIdx] ?? '').trim();
+
+      if (cell instanceof Date && !isNaN(cell.getTime())) {
+        return toISO(cell.getUTCFullYear(), cell.getUTCMonth() + 1, cell.getUTCDate());
+      }
+      if (cellObj?.t === 'd' && cellObj.v instanceof Date && !isNaN(cellObj.v.getTime())) {
+        return toISO(cellObj.v.getUTCFullYear(), cellObj.v.getUTCMonth() + 1, cellObj.v.getUTCDate());
+      }
+      if (typeof cell === 'number' && Number.isFinite(cell)) {
+        const hasDateNumFmt = Boolean(cellObj?.z && looksLikeExcelDateFormat(String(cellObj.z)));
+        const fmtLooksLikeDate =
+          /\d{1,4}[-/]\d{1,2}[-/]\d{1,4}/.test(fmtText) ||
+          /^\d{1,2}[-\s/][A-Za-z]{3,9}[-\s/,]+\d{2,4}$/.test(fmtText);
+        if ((hasDateNumFmt || fmtLooksLikeDate) && cell > 20000 && cell < 90000) {
+          const iso = decodeExcelSerialNumber(cell);
+          if (iso) return iso;
+        }
+        return String(cell);
+      }
+      return String(cell ?? fmtText ?? '').trim();
+    })
+  );
+}
+
 export async function parseRepaymentScheduleSpreadsheet(
   file: File,
   financialYearEnd: string,
   selectedModelYears: number[]
 ): Promise<ParsedRepaymentSchedule> {
   const buf = await file.arrayBuffer();
-  const wb = XLSX.read(buf, { cellDates: true });
+  const wb = XLSX.read(buf, { cellDates: false });
+  if (!wb.SheetNames || wb.SheetNames.length === 0) {
+    throw new Error(`Workbook "${file.name}" contains no readable sheets.`);
+  }
   const isCsv = file.name.toLowerCase().endsWith('.csv');
 
   const sheetParsedList: ParsedRepaymentSchedule[] = [];
+  const metaOnlyCandidates: ParsedRepaymentSchedule['metadata'][] = [];
   for (let sIdx = 0; sIdx < wb.SheetNames.length; sIdx++) {
     const sName = wb.SheetNames[sIdx];
     const sheet = wb.Sheets[sName];
-    const rawMatrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: true });
-    const stringMatrix: string[][] = rawMatrix.map(row =>
-      (row || []).map(cell => {
-        if (cell instanceof Date && !isNaN(cell.getTime())) {
-          return toISO(cell.getFullYear(), cell.getMonth() + 1, cell.getDate());
-        }
-        return String(cell ?? '').trim();
-      })
-    );
+    if (!sheet) continue;
+    const stringMatrix = buildSpreadsheetStringMatrix(sheet);
 
     const parsedSheet = parseRowsFromStringMatrix(
       stringMatrix,
@@ -1891,16 +2125,14 @@ export async function parseRepaymentScheduleSpreadsheet(
     );
     if (parsedSheet.rows.some(r => !r.isDisbursement)) {
       sheetParsedList.push(parsedSheet);
+    } else {
+      metaOnlyCandidates.push(parsedSheet.metadata);
     }
   }
 
   if (sheetParsedList.length === 0) {
-    // Fallback parse of first sheet to surface consistent validation errors
     const firstSheet = wb.Sheets[wb.SheetNames[0]];
-    const rawMatrix = XLSX.utils.sheet_to_json<unknown[]>(firstSheet, { header: 1, raw: true });
-    const stringMatrix: string[][] = rawMatrix.map(row =>
-      (row || []).map(cell => (cell instanceof Date && !isNaN(cell.getTime()) ? toISO(cell.getFullYear(), cell.getMonth() + 1, cell.getDate()) : String(cell ?? '').trim()))
-    );
+    const stringMatrix = firstSheet ? buildSpreadsheetStringMatrix(firstSheet) : [];
     return parseRowsFromStringMatrix(
       stringMatrix,
       {
@@ -1913,7 +2145,37 @@ export async function parseRepaymentScheduleSpreadsheet(
   }
 
   if (sheetParsedList.length === 1) {
-    return sheetParsedList[0];
+    const only = sheetParsedList[0];
+    if (metaOnlyCandidates.length > 0) {
+      const extraMeta: Partial<RepaymentScheduleMetadata> = {};
+      for (const m of metaOnlyCandidates) {
+        if (m.originalLoanAmount !== undefined && extraMeta.originalLoanAmount === undefined) extraMeta.originalLoanAmount = m.originalLoanAmount;
+        if (m.openingOutstandingPrincipal !== undefined && extraMeta.openingOutstandingPrincipal === undefined) extraMeta.openingOutstandingPrincipal = m.openingOutstandingPrincipal;
+        if (m.rescheduledPrincipal !== undefined && extraMeta.rescheduledPrincipal === undefined) extraMeta.rescheduledPrincipal = m.rescheduledPrincipal;
+        if (m.investmentMade !== undefined && extraMeta.investmentMade === undefined) extraMeta.investmentMade = m.investmentMade;
+        if (m.annualProfitRatePct !== undefined && extraMeta.annualProfitRatePct === undefined) extraMeta.annualProfitRatePct = m.annualProfitRatePct;
+        if (m.disbursementDate && !extraMeta.disbursementDate) extraMeta.disbursementDate = m.disbursementDate;
+        if (m.effectiveDate && !extraMeta.effectiveDate) extraMeta.effectiveDate = m.effectiveDate;
+        if (m.firstInstallmentDate && !extraMeta.firstInstallmentDate) extraMeta.firstInstallmentDate = m.firstInstallmentDate;
+        if (m.expiryDate && !extraMeta.expiryDate) extraMeta.expiryDate = m.expiryDate;
+        if (m.interval && !extraMeta.interval) extraMeta.interval = m.interval;
+        if (m.preparedByNote && !extraMeta.preparedByNote) extraMeta.preparedByNote = m.preparedByNote;
+      }
+      if (Object.keys(extraMeta).length > 0) {
+        return rebuildScheduleSummaries(
+          only.rows,
+          {
+            ...only.metadata,
+            ...extraMeta,
+            sourceFileName: only.metadata.sourceFileName,
+            parserMethod: only.metadata.parserMethod,
+          },
+          financialYearEnd,
+          selectedModelYears
+        );
+      }
+    }
+    return only;
   }
 
   // Multi-sheet Excel workbook: each valid sheet represents a separate facility, consolidated cleanly
@@ -2015,19 +2277,48 @@ export function parseRepaymentScheduleText(
 
 // ---------------- SERVER-SIDE GEMINI OCR FALLBACK ---------------- //
 
+interface ServerOcrRow {
+  eventType?: string;
+  emiDate: string;
+  instPrincipal: number;
+  instProfit: number;
+  gestationPayment?: number;
+  overdueGestation?: number;
+  overdueProfit?: number;
+  balance?: number;
+  total?: number;
+  isDisbursement?: boolean;
+  facilityId?: string;
+  facilityName?: string;
+}
+
+interface ServerOcrFacility {
+  facilityId?: string;
+  facilityName?: string;
+  originalLoanAmount?: number;
+  openingOutstandingPrincipal?: number;
+  rescheduledPrincipal?: number;
+  investmentMade?: number;
+  interval?: string;
+  numberOfInstallments?: number;
+  gestationPeriod?: string;
+  disbursementDate?: string;
+  firstInstallmentDate?: string;
+  expiryDate?: string;
+  annualProfitRatePct?: number;
+  statedTotalPrincipal?: number;
+  statedTotalProfit?: number;
+  rows?: ServerOcrRow[];
+}
+
 interface ServerOcrPayload {
-  rows?: {
-    eventType?: string;
-    emiDate: string;
-    instPrincipal: number;
-    instProfit: number;
-    gestationPayment?: number;
-    overdueGestation?: number;
-    overdueProfit?: number;
-    balance?: number;
-    total?: number;
-    isDisbursement?: boolean;
-  }[];
+  facilityId?: string;
+  facilityName?: string;
+  originalLoanAmount?: number;
+  openingOutstandingPrincipal?: number;
+  rescheduledPrincipal?: number;
+  rows?: ServerOcrRow[];
+  facilities?: ServerOcrFacility[];
   investmentMade?: number;
   interval?: string;
   numberOfInstallments?: number;
@@ -2090,7 +2381,10 @@ export async function parseRepaymentScheduleViaServerAI(
       serverOcrInFlight.set(fileSig, pending);
     }
     payload = await pending;
-    if (Array.isArray(payload.rows) && payload.rows.length > 0) {
+    if (
+      (Array.isArray(payload.rows) && payload.rows.length > 0) ||
+      (Array.isArray(payload.facilities) && payload.facilities.some(f => Array.isArray(f.rows) && f.rows.length > 0))
+    ) {
       if (serverOcrResponseCache.size >= 16) {
         const oldestKey = serverOcrResponseCache.keys().next().value;
         if (oldestKey) serverOcrResponseCache.delete(oldestKey);
@@ -2099,18 +2393,37 @@ export async function parseRepaymentScheduleViaServerAI(
     }
   }
 
-  const rawRows: {
-    eventType?: string;
-    emiDate: string;
-    instPrincipal: number;
-    instProfit: number;
-    gestationPayment?: number;
-    overdueGestation?: number;
-    overdueProfit?: number;
-    balance?: number;
-    total?: number;
-    isDisbursement?: boolean;
-  }[] = Array.isArray(payload.rows) ? payload.rows : [];
+  let rawRows: ServerOcrRow[] = Array.isArray(payload.rows) ? [...payload.rows] : [];
+  if (rawRows.length === 0 && Array.isArray(payload.facilities) && payload.facilities.length > 0) {
+    payload.facilities.forEach((fac, idx) => {
+      const fId = fac.facilityId || `facility_${idx + 1}`;
+      const fName = fac.facilityName || `Facility ${idx + 1}`;
+      for (const r of fac.rows || []) {
+        rawRows.push({
+          ...r,
+          facilityId: r.facilityId || fId,
+          facilityName: r.facilityName || fName,
+        });
+      }
+    });
+  } else if (Array.isArray(payload.facilities) && payload.facilities.length > 1) {
+    // If payload includes facility-specific rows, prefer structured facilities when row counts match
+    const facRows: ServerOcrRow[] = [];
+    payload.facilities.forEach((fac, idx) => {
+      const fId = fac.facilityId || `facility_${idx + 1}`;
+      const fName = fac.facilityName || `Facility ${idx + 1}`;
+      for (const r of fac.rows || []) {
+        facRows.push({
+          ...r,
+          facilityId: r.facilityId || fId,
+          facilityName: r.facilityName || fName,
+        });
+      }
+    });
+    if (facRows.length >= rawRows.length) {
+      rawRows = facRows;
+    }
+  }
 
   const detectedFmt = detectSlashDateFormat(
     rawRows.map(r => r.emiDate).filter(Boolean),
@@ -2146,20 +2459,41 @@ export async function parseRepaymentScheduleViaServerAI(
         balance: bal,
         totalInstallment: tot,
         isDisbursement: isDisb,
+        facilityId: r.facilityId || payload.facilityId,
+        facilityName: r.facilityName || payload.facilityName,
       };
     })
     .filter((x): x is NonNullable<typeof x> => x !== null);
+
+  const originalLoanAmount =
+    payload.originalLoanAmount !== undefined ? parseScheduleNumber(payload.originalLoanAmount) : undefined;
+  const openingOutstandingPrincipal =
+    payload.openingOutstandingPrincipal !== undefined
+      ? parseScheduleNumber(payload.openingOutstandingPrincipal)
+      : undefined;
+  const rescheduledPrincipal =
+    payload.rescheduledPrincipal !== undefined ? parseScheduleNumber(payload.rescheduledPrincipal) : undefined;
+  const investmentMade =
+    payload.investmentMade !== undefined
+      ? parseScheduleNumber(payload.investmentMade)
+      : rescheduledPrincipal;
 
   return rebuildScheduleSummaries(
     rows,
     {
       sourceFileName: file.name,
       parserMethod: 'gemini-ocr',
-      investmentMade: payload.investmentMade ? parseScheduleNumber(payload.investmentMade) : undefined,
+      facilityId: payload.facilityId,
+      facilityName: payload.facilityName,
+      originalLoanAmount,
+      openingOutstandingPrincipal,
+      rescheduledPrincipal,
+      investmentMade,
       interval: payload.interval,
       numberOfInstallments: payload.numberOfInstallments,
       gestationPeriod: payload.gestationPeriod,
       disbursementDate: payload.disbursementDate,
+      effectiveDate: payload.disbursementDate,
       firstInstallmentDate: payload.firstInstallmentDate,
       expiryDate: payload.expiryDate,
       lastInstallmentMinimized: payload.lastInstallmentMinimized,
@@ -2174,50 +2508,80 @@ export async function parseRepaymentScheduleViaServerAI(
   );
 }
 
-// ---------------- UNIFIED UPLOAD ORCHESTRATOR WITH SAFE FALLBACK ---------------- //
+// ---------------- UNIFIED UPLOAD ORCHESTRATOR WITH SAFE VALIDATION ---------------- //
+
+function assertValidUploadedSchedule(parsed: ParsedRepaymentSchedule, fileName: string): ParsedRepaymentSchedule {
+  const repCount = parsed.rows.filter(r => !r.isDisbursement).length;
+  if (!parsed.isValid || repCount === 0) {
+    const detail =
+      parsed.validationErrors[0] ||
+      'No valid repayment installment rows containing Date, Principal, and Profit/Interest could be extracted.';
+    throw new Error(`Invalid or unrecognized repayment schedule in "${fileName}": ${detail}`);
+  }
+  return {
+    ...parsed,
+    metadata: {
+      ...parsed.metadata,
+      sourceFileName: parsed.metadata.sourceFileName || fileName,
+      isDefaultAttachedSchedule: false,
+      uploadedAt: parsed.metadata.uploadedAt || new Date().toISOString(),
+    },
+  };
+}
 
 export async function parseUploadedRepaymentSchedule(
   file: File,
   financialYearEnd: string,
   selectedModelYears: number[]
 ): Promise<ParsedRepaymentSchedule> {
+  if (!file || file.size === 0) {
+    throw new Error(`Uploaded file "${file?.name || 'file'}" is empty (0 bytes).`);
+  }
   const lower = file.name.toLowerCase();
 
   if (lower.endsWith('.xlsx') || lower.endsWith('.xls') || lower.endsWith('.csv')) {
-    return parseRepaymentScheduleSpreadsheet(file, financialYearEnd, selectedModelYears);
+    const parsed = await parseRepaymentScheduleSpreadsheet(file, financialYearEnd, selectedModelYears);
+    return assertValidUploadedSchedule(parsed, file.name);
   }
 
   if (lower.endsWith('.txt')) {
     const txt = await file.text();
-    return parseRepaymentScheduleText(txt, financialYearEnd, selectedModelYears, file.name);
+    const parsed = parseRepaymentScheduleText(txt, financialYearEnd, selectedModelYears, file.name);
+    return assertValidUploadedSchedule(parsed, file.name);
   }
 
   if (lower.endsWith('.pdf')) {
+    let pdfErrMsg: string | null = null;
     try {
       const pdfParsed = await parseRepaymentSchedulePDF(file, financialYearEnd, selectedModelYears);
-      if (pdfParsed.rows.filter(r => !r.isDisbursement).length > 0) {
-        return pdfParsed;
+      if (pdfParsed.isValid && pdfParsed.rows.some(r => !r.isDisbursement)) {
+        return assertValidUploadedSchedule(pdfParsed, file.name);
       }
-      // Scanned PDF fallback via server Gemini endpoint
-      return await parseRepaymentScheduleViaServerAI(file, financialYearEnd, selectedModelYears);
+      pdfErrMsg = pdfParsed.validationErrors[0] || 'No selectable table columns detected in PDF text layer.';
     } catch (pdfErr) {
-      // Attempt server Gemini fallback if client PDF reader hit an issue
-      try {
-        return await parseRepaymentScheduleViaServerAI(file, financialYearEnd, selectedModelYears);
-      } catch (serverErr) {
-        const msg = serverErr instanceof Error ? serverErr.message : String(pdfErr);
-        throw new Error(
-          `Unable to extract schedule rows from PDF (${msg}). Use the Excel/CSV upload or Paste Schedule Table safe fallback below.`
-        );
-      }
+      pdfErrMsg = pdfErr instanceof Error ? pdfErr.message : String(pdfErr);
+    }
+
+    // Scanned PDF fallback via server Gemini endpoint
+    try {
+      const aiParsed = await parseRepaymentScheduleViaServerAI(file, financialYearEnd, selectedModelYears);
+      return assertValidUploadedSchedule(aiParsed, file.name);
+    } catch (serverErr) {
+      const serverMsg = serverErr instanceof Error ? serverErr.message : String(serverErr);
+      throw new Error(
+        `Unable to extract repayment schedule rows from PDF "${file.name}". Text extraction: ${pdfErrMsg}. AI OCR fallback: ${serverMsg}. Upload an Excel/CSV file or use the Paste Schedule Table fallback below.`
+      );
     }
   }
 
   if (/\.(png|jpe?g|webp)$/i.test(lower)) {
-    return parseRepaymentScheduleViaServerAI(file, financialYearEnd, selectedModelYears);
+    const aiParsed = await parseRepaymentScheduleViaServerAI(file, financialYearEnd, selectedModelYears);
+    return assertValidUploadedSchedule(aiParsed, file.name);
   }
 
-  throw new Error('Unsupported file type. Please upload PDF, Excel (.xlsx/.xls), CSV, or Image (.png/.jpg), or paste table data using the safe fallback.');
+  throw new Error(
+    `Unsupported file type for "${file.name}". Please upload PDF, Excel (.xlsx/.xls), CSV, TXT, or Image (.png/.jpg/.webp), or paste table data using the safe fallback.`
+  );
 }
 
 // ---------------- ATTACHED CLIENT ABABIL SCHEDULE (60 INSTALLMENTS, 2027-2032) ---------------- //
@@ -2329,6 +2693,7 @@ export function getAttachedReferenceRepaymentSchedule(
       statedTotalProfit: 1093775.03,
       dateFormatDetected: 'DD/MM/YYYY',
       uploadedAt: new Date().toISOString(),
+      isDefaultAttachedSchedule: true,
     },
     financialYearEnd,
     selectedModelYears

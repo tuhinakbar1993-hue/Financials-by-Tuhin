@@ -3204,6 +3204,327 @@ assert(recBs.every(b => Math.abs(b.balanceCheck) < 0.01), 'Every BS year from re
 assert(recCf.every(c => c.reconciliationStatus === 'RECONCILED'), 'Every CF year from reconciled backup model plan must reconcile');
 assert.equal(recBs[recBs.length - 1].longTermBorrowings, 0, 'Backup model reconciled final projected BS LT Loan must equal 0 (NIL)');
 
+// ============================================================================
+// 20. REPAYMENT SCHEDULE UPLOAD, VALIDATION, REPLACEMENT & SYNCHRONIZATION
+// ============================================================================
+const nodeFs = await import('node:fs');
+const nodePath = await import('node:path');
+
+// (A) Parse real client PDF uploaded through File pipeline
+const clientPdfPath = nodePath.resolve('public/assets/aistudio/Repayment_Schedule_2d74eaaf.pdf');
+const clientPdfBuf = nodeFs.readFileSync(clientPdfPath);
+const clientPdfFile = new File([clientPdfBuf], 'Uploaded_Client_Repayment.pdf', { type: 'application/pdf' });
+const parsedUploadedPdf = await parserMod.parseUploadedRepaymentSchedule(
+  clientPdfFile,
+  'December 31',
+  [2023, 2024, 2025, 2026, 2027, 2028, 2029, 2030, 2031, 2032]
+);
+assert.equal(parsedUploadedPdf.isValid, true, 'Uploaded client PDF schedule must parse validly');
+assert.equal(parsedUploadedPdf.metadata.sourceFileName, 'Uploaded_Client_Repayment.pdf', 'Parsed PDF metadata must reflect exact uploaded filename');
+assert.equal(parsedUploadedPdf.metadata.isDefaultAttachedSchedule, false, 'Uploaded PDF must be flagged as user-uploaded, not default attached reference');
+assert.equal(parsedUploadedPdf.rows.length, 61, `Uploaded client PDF must extract 61 rows, got ${parsedUploadedPdf.rows.length}`);
+assert(Math.abs(parsedUploadedPdf.grandTotalPrincipal - 2430778.97) < 0.05, `Uploaded PDF principal total mismatch: ${parsedUploadedPdf.grandTotalPrincipal}`);
+
+// (B) Excel (.xlsx) date serial vs numeric Principal [20000..90000] + multi-sheet metadata
+const serialTestWb = xlsxCjs.utils.book_new();
+const serialTestMetaSheet = xlsxCjs.utils.aoa_to_sheet([
+  ['Facility Summary'],
+  ['Loan Amount', 100000],
+  ['Interest Rate', '10.00%'],
+  ['Disbursement Date', 46023],
+]);
+serialTestMetaSheet['B4'].z = 'dd/mm/yyyy';
+const serialTestSchedSheet = xlsxCjs.utils.aoa_to_sheet([
+  ['Period', 'Payment Date', 'Principal Amount', 'Interest Paid', 'Total Instalment', 'Ending Balance'],
+  [1, 46023, 46023, 5000, 51023, 53977], // Principal 46023 MUST stay number 46023 while Payment Date 46023 -> 01/01/2026!
+  [2, 46388, 53977, 5397.7, 59374.7, 0], // Unformatted Excel serial 46388 in Payment Date -> 01/01/2027!
+]);
+serialTestSchedSheet['B2'].z = 'dd/mm/yyyy';
+xlsxCjs.utils.book_append_sheet(serialTestWb, serialTestMetaSheet, 'Summary');
+xlsxCjs.utils.book_append_sheet(serialTestWb, serialTestSchedSheet, 'Schedule');
+const serialTestBuf = xlsxCjs.write(serialTestWb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+const serialTestFile = new File([serialTestBuf], 'Serial_Principal_Guard.xlsx', {
+  type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+});
+const serialParsed = await parserMod.parseUploadedRepaymentSchedule(
+  serialTestFile,
+  'December 31',
+  [2025, 2026, 2027, 2028]
+);
+assert.equal(serialParsed.isValid, true, 'Serial guard Excel upload must parse validly');
+assert.equal(serialParsed.rows.length, 2, 'Serial guard Excel must parse 2 rows');
+assert.equal(serialParsed.rows[0].emiDateISO, '2026-01-01', 'Excel date serial 46023 must decode to 2026-01-01 without UTC drift');
+assert.equal(serialParsed.rows[1].emiDateISO, '2027-01-01', 'Unformatted Excel date serial 46388 in date column must decode to 2027-01-01');
+assert.equal(serialParsed.rows[0].instPrincipal, 46023, 'Numeric principal 46023 in Principal Amount column must remain 46023, never decoded as date');
+assert.equal(serialParsed.grandTotalPrincipal, 100000, 'Grand total principal must equal 100,000');
+
+// (C) Custom multi-year Excel schedule (5,000,000 @ 11.5%, 2026-2029) & invalid upload rejection
+const customWb = xlsxCjs.utils.book_new();
+const customSummarySheet = xlsxCjs.utils.aoa_to_sheet([
+  ['Custom Corporate Term Loan Schedule'],
+  ['Facility Name', 'Summit Expansion Term Loan'],
+  ['Loan Amount', 5000000],
+  ['Interest Rate', '11.50%'],
+  ['Interval', 'Annually'],
+  ['Sanction Date', 46023],
+]);
+customSummarySheet['B6'].z = 'dd/mm/yyyy';
+const customRowsSheet = xlsxCjs.utils.aoa_to_sheet([
+  ['No.', 'Payment Date', 'Principal Amount', 'Interest Paid', 'Total Instalment', 'Ending Balance'],
+  ['Installment 1', '01/07/2026', 1000000, 287500, 1287500, 4000000],
+  ['Installment 2', '01/07/2027', 1200000, 460000, 1660000, 2800000],
+  ['Installment 3', '01/07/2028', 1400000, 322000, 1722000, 1400000],
+  ['Installment 4', '01/07/2029', 1400000, 161000, 1561000, 0],
+]);
+xlsxCjs.utils.book_append_sheet(customWb, customSummarySheet, 'Terms');
+xlsxCjs.utils.book_append_sheet(customWb, customRowsSheet, 'Repayments');
+const customXlsxBuf = xlsxCjs.write(customWb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+const customXlsxFile = new File([customXlsxBuf], 'Custom_Bank_Facility_2026_2029.xlsx', {
+  type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+});
+const customParsed = await parserMod.parseUploadedRepaymentSchedule(
+  customXlsxFile,
+  'December 31',
+  [2023, 2024, 2025, 2026, 2027, 2028, 2029, 2030]
+);
+assert.equal(customParsed.isValid, true, 'Custom multi-year Excel schedule must parse validly');
+assert.equal(customParsed.metadata.sourceFileName, 'Custom_Bank_Facility_2026_2029.xlsx', 'Custom filename must be preserved');
+assert.equal(customParsed.metadata.investmentMade, 5000000, 'Loan Amount from summary sheet must merge into metadata');
+assert.equal(customParsed.metadata.annualProfitRatePct, 11.5, 'Interest rate 11.50% from summary sheet must merge into metadata');
+assert.equal(customParsed.metadata.effectiveDateISO, '2026-01-01', 'Sanction Date 46023 must resolve to 2026-01-01');
+assert.equal(customParsed.grandTotalPrincipal, 5000000, 'Custom schedule principal total must equal 5,000,000');
+assert.equal(customParsed.grandTotalProfit, 1230500, 'Custom schedule profit total must equal 1,230,500');
+assert(!/ABABIL/i.test(customParsed.metadata.preparedByNote || ''), 'Custom uploaded schedule must never default preparedByNote to ABABIL');
+
+// Reject empty & invalid uploads cleanly with clear errors
+await assert.rejects(
+  () => parserMod.parseUploadedRepaymentSchedule(new File([], 'Empty.xlsx'), 'December 31', [2026]),
+  /empty/i,
+  'Empty file must reject cleanly instead of falling back to built-in schedule'
+);
+await assert.rejects(
+  () =>
+    parserMod.parseUploadedRepaymentSchedule(
+      new File(['This file contains no table or numbers whatsoever.'], 'Invalid_Notes.txt', { type: 'text/plain' }),
+      'December 31',
+      [2026]
+    ),
+  /no recognizable|could not be parsed|installment/i,
+  'Unparseable upload must reject with descriptive error instead of silently returning default schedule'
+);
+
+// Custom CSV upload validation
+const csvContent = 'Event Type,EMI Date,Inst. Principal,Inst. Profit,Total,Balance\nInstallment,15/06/2026,250000,25000,275000,0\n';
+const csvParsed = await parserMod.parseUploadedRepaymentSchedule(
+  new File([csvContent], 'Simple_CSV_Loan.csv', { type: 'text/csv' }),
+  'December 31',
+  [2025, 2026, 2027]
+);
+assert.equal(csvParsed.isValid, true, 'CSV schedule must parse validly');
+assert.equal(csvParsed.metadata.sourceFileName, 'Simple_CSV_Loan.csv', 'CSV source filename must be retained');
+assert.equal(csvParsed.grandTotalPrincipal, 250000, 'CSV principal total must match 250,000');
+
+// (D) Full Schedule Replacement Lifecycle: ABABIL (with dirty overrides) -> Custom Uploaded 5M Schedule -> AI Adjustment -> All Exports
+const preBaselineHist = Object.fromEntries(engine.INITIAL_HISTORICAL_INPUTS.map(h => [h.year, { ...h }]));
+const preBaselineAssumptions = {
+  ...engine.DEFAULT_PROJECTION_ASSUMPTIONS,
+  selectedHistoricalYears: [2023, 2024, 2025],
+  historicalYearsCount: 3,
+  selectedProjectedYears: [2026, 2027, 2028, 2029, 2030],
+  projectedYearsCount: 5,
+};
+
+// First implement ABABIL with dirty overrides (simulating initial default load + user tweak)
+const step1Ababil = engine.implementRepaymentScheduleIntoModel({
+  schedule: ababilSched,
+  historicalYearsStore: preBaselineHist,
+  customProjectedOverrides: {},
+  assumptions: preBaselineAssumptions,
+  verificationOverrides: { applicableInterestRatePct: 16.5 },
+  financialYearEnd: 'December 31',
+  autoIncludeScheduleYears: true,
+  alignHistoricalScale: true,
+});
+assert(step1Ababil.assumptions.selectedProjectedYears!.includes(2032), 'Step 1 ABABIL includes 2032');
+
+// Replace with custom uploaded 5,000,000 @ 11.5% schedule starting cleanly from pre-schedule baseline and cleared overrides ({})
+const step2Custom = engine.implementRepaymentScheduleIntoModel({
+  schedule: customParsed,
+  historicalYearsStore: preBaselineHist,
+  customProjectedOverrides: {},
+  assumptions: preBaselineAssumptions,
+  verificationOverrides: {},
+  financialYearEnd: 'December 31',
+  autoIncludeScheduleYears: true,
+  alignHistoricalScale: true,
+});
+assert.deepStrictEqual(
+  step2Custom.assumptions.selectedProjectedYears,
+  [2026, 2027, 2028, 2029, 2030],
+  'Replacing ABABIL with 2026-2029 schedule must restore [2026..2030] and drop stale ABABIL 2031-2032 years'
+);
+assert.equal(step2Custom.assumptions.loanInterestRatePct, 11.5, 'Model interest rate must switch to uploaded 11.5% rather than stale 16.5%');
+assert.equal(step2Custom.customProjectedOverrides[2026].longTermBorrowings, 4000000, '2026 LT Loan must equal 5,000,000 - 1,000,000 = 4,000,000');
+assert.equal(step2Custom.customProjectedOverrides[2029].longTermBorrowings, 0, '2029 final custom installment must settle LT Loan to 0');
+
+// Run AI Loan Adjustment payload & deterministic verification strictly on replaced schedule
+const customAiPayload = engine.buildAILoanAdjustmentRequestPayload({
+  schedule: customParsed,
+  allYearsInputs: [
+    ...step2Custom.assumptions.selectedHistoricalYears!.map(y => step2Custom.historicalYearsStore[y]),
+    ...step2Custom.assumptions.selectedProjectedYears!.map(y => step2Custom.customProjectedOverrides[y]),
+  ],
+  financialYearEnd: 'December 31',
+  assumptions: step2Custom.assumptions,
+});
+assert.equal(customAiPayload.applicableInterestRatePct, 11.5, 'AI payload must receive uploaded 11.5% rate');
+assert.equal(customAiPayload.schedule.sourceFileName, 'Custom_Bank_Facility_2026_2029.xlsx', 'AI payload must reference uploaded filename');
+const customDetPlan = detLoanMod.computeDeterministicLoanAdjustmentYears({
+  financialYearEnd: customAiPayload.financialYearEnd,
+  applicableInterestRatePct: customAiPayload.applicableInterestRatePct,
+  investmentAmount: customAiPayload.schedule.investmentMade ?? customAiPayload.schedule.grandTotalPrincipal,
+  openingOutstandingPrincipal: customAiPayload.schedule.openingOutstandingPrincipal ?? 5000000,
+  originalLoanAmount: customAiPayload.schedule.originalLoanAmount ?? 0,
+  disbursementDateRaw: customAiPayload.schedule.disbursementDate ?? customAiPayload.schedule.effectiveDateISO,
+  effectiveDateISO: customAiPayload.schedule.effectiveDateISO,
+  grandTotalPrincipal: customAiPayload.schedule.grandTotalPrincipal,
+  grandTotalProfit: customAiPayload.schedule.grandTotalProfit,
+  annualSummaries: customAiPayload.schedule.annualSummaries,
+  modelYears: customAiPayload.modelYears,
+});
+assert.equal(customDetPlan.isFinalProjectedYearNil, true, 'Custom AI plan must settle final year 2030 to NIL');
+const customAiApply = engine.applyAIBasedLoanAdjustmentToModel({
+  aiPlan: {
+    generatedAt: '2026-12-01T00:00:00.000Z',
+    modelUsed: 'gemini-3.1-pro',
+    fallbackUsed: false,
+    attemptsCount: 1,
+    deterministicVerified: true,
+    validationWarnings: [],
+    methodologySummary: 'Applied custom uploaded 5M schedule.',
+    disbursementDateISO: customDetPlan.disbursementDateISO,
+    reportingYearEnd: customDetPlan.reportingYearEnd,
+    investmentAmount: customDetPlan.investmentAmount,
+    applicableInterestRatePct: 11.5,
+    isFinalProjectedYearNil: true,
+    years: customDetPlan.years,
+  },
+  schedule: customParsed,
+  historicalYearsStore: preBaselineHist,
+  customProjectedOverrides: step2Custom.customProjectedOverrides,
+  assumptions: step2Custom.assumptions,
+  financialYearEnd: 'December 31',
+  autoIncludeScheduleYears: true,
+  alignHistoricalScale: true,
+});
+const customOrdered = [
+  ...customAiApply.assumptions.selectedHistoricalYears!.map(y => customAiApply.historicalYearsStore[y]),
+  ...customAiApply.assumptions.selectedProjectedYears!.map(y => customAiApply.customProjectedOverrides[y]),
+];
+const customFa = engine.calculateScheduleOfFixedAssets(customOrdered);
+const customInc = engine.calculateIncomeStatement(customOrdered, customFa);
+const customCf = engine.calculateCashFlowStatement(customOrdered, customInc, customFa);
+const customEq = engine.calculateEquityStatement(customOrdered, customInc);
+const customBs = engine.calculateBalanceSheet(customOrdered, customEq, customFa, customCf, undefined, customInc);
+const customNotes = engine.generateNotesToFinancialStatements(
+  { ...engine.INITIAL_COMPANY_PROFILE, financialYearEnd: 'December 31' },
+  customOrdered.map(y => y.year),
+  customInc,
+  customBs,
+  customCf,
+  customFa
+);
+const customPrevFmt = engine.buildPreviousFormatData(customOrdered, customInc, customBs, customCf, customEq, customFa, undefined, 'December 31');
+const customProjFmt = engine.buildProjectedFormatData(customOrdered, customInc, customBs, customCf, customEq, customFa, undefined, 'December 31');
+const customDscr = engine.calculateDebtServiceCoverage(customOrdered, customInc, customBs, customCf, customParsed);
+const customLoanReport = engine.computeComprehensiveLoanIntegration({
+  allYearsInputs: customOrdered,
+  companyProfile: { ...engine.INITIAL_COMPANY_PROFILE, financialYearEnd: 'December 31' },
+  assumptions: customAiApply.assumptions,
+  parsedSchedule: customParsed,
+  isScheduleImplemented: true,
+  verificationOverrides: { verifiedRescheduledPrincipalOverride: 5000000 },
+});
+
+assert(customBs.every(b => Math.abs(b.balanceCheck) < 0.01), 'Every BS year after replacement + AI adjustment must balance 0.00');
+assert(customCf.every(c => c.reconciliationStatus === 'RECONCILED'), 'Every CF year after replacement + AI adjustment must reconcile');
+assert.equal(customBs[customBs.length - 1].longTermBorrowings, 0, 'Final projected BS LT Loan must be NIL');
+assert.equal(
+  customLoanReport.failCount,
+  0,
+  `Loan integration report must have 0 fails after replacement, got: ${customLoanReport.checklist.filter(c => c.severity === 'fail').map(c => `${c.code}:${c.detail}`).join('; ')}`
+);
+
+// Verify all Excel, Word, and PDF exports reflect ONLY the custom uploaded schedule (zero ABABIL contamination)
+capturedWorkbooks.length = 0;
+exportsMod.clearCapturedDocxExportsForTest();
+exportsMod.exportRepaymentScheduleExcel(engine.INITIAL_COMPANY_PROFILE, customParsed, customDscr, 'custom_sched.xlsx', customLoanReport);
+exportsMod.exportCompletePackageExcel(
+  engine.INITIAL_COMPANY_PROFILE,
+  customInc,
+  customBs,
+  customCf,
+  customEq,
+  customFa,
+  customNotes,
+  'custom_complete.xlsx',
+  customDscr,
+  undefined,
+  customParsed,
+  customLoanReport
+);
+exportsMod.exportPreviousFinancialsExcel(engine.INITIAL_COMPANY_PROFILE, customPrevFmt, customNotes, 'custom_prev.xlsx');
+exportsMod.exportProjectedFinancialsExcel(engine.INITIAL_COMPANY_PROFILE, customProjFmt, 'custom_proj.xlsx');
+
+assert.equal(capturedWorkbooks.length, 4, 'Expected 4 custom schedule Excel workbooks');
+for (const { filename, wb } of capturedWorkbooks) {
+  validateFormulaCells(wb);
+  for (const sheetName of wb.SheetNames) {
+    const ws = wb.Sheets[sheetName];
+    const csv = xlsxCjs.utils.sheet_to_csv(ws);
+    assert(!/Prepared By\s*:\s*ABABIL/i.test(csv), `${filename}!${sheetName} must not emit hardcoded ABABIL attribution`);
+    assert(!csv.includes('2430778.97'), `${filename}!${sheetName} must not leak stale ABABIL principal 2430778.97`);
+  }
+}
+const customSchedSheetCsv = xlsxCjs.utils.sheet_to_csv(capturedWorkbooks[0].wb.Sheets['1. Repayment Schedule']);
+assert(customSchedSheetCsv.includes('Custom_Bank_Facility_2026_2029.xlsx'), 'Exported schedule Excel must cite active uploaded filename');
+assert(/5,?000,?000/.test(customSchedSheetCsv), 'Exported schedule Excel must include uploaded 5,000,000 loan amount');
+
+await exportsMod.exportRepaymentScheduleWord(engine.INITIAL_COMPANY_PROFILE, customParsed, customDscr, 'custom_sched.docx', customLoanReport);
+await exportsMod.exportCompletePackageWord(
+  engine.INITIAL_COMPANY_PROFILE,
+  customInc,
+  customBs,
+  customCf,
+  customEq,
+  customFa,
+  customNotes,
+  'custom_complete.docx',
+  customDscr,
+  undefined,
+  customParsed,
+  customLoanReport
+);
+const customDocx = exportsMod.getCapturedDocxExportsForTest();
+assert.equal(customDocx.length, 2, 'Expected 2 custom Word exports');
+assert(customDocx.every(d => d.size > 5000), 'Custom Word documents must be non-empty');
+
+exportsMod.exportRepaymentSchedulePdf(engine.INITIAL_COMPANY_PROFILE, customParsed, customDscr, 'custom_sched.pdf', customLoanReport);
+exportsMod.exportCompletePackagePdf(
+  engine.INITIAL_COMPANY_PROFILE,
+  customInc,
+  customBs,
+  customCf,
+  customEq,
+  customFa,
+  customNotes,
+  'custom_complete.pdf',
+  customDscr,
+  undefined,
+  customParsed,
+  customLoanReport
+);
+
 pdfHookActive = false;
 xlsxCjs.writeFile = origWriteFile;
 

@@ -70,12 +70,22 @@ interface FinancialDataEntryProps {
   onSetHistoricalYears?: (years: number[]) => void;
   onSetProjectedYears?: (years: number[]) => void;
   parsedSchedule?: ParsedRepaymentSchedule | null;
-  onSetParsedSchedule?: (schedule: ParsedRepaymentSchedule | null) => void;
+  onSetParsedSchedule?: (schedule: ParsedRepaymentSchedule | null, options?: { preserveOverrides?: boolean }) => void;
   scheduleSnapshot?: RepaymentScheduleSnapshot | null;
   isScheduleImplemented?: boolean;
   lastImplementationResult?: ImplementScheduleResult | null;
   debtServiceCoverage?: DebtServiceCoverageYear[];
-  onImplementRepaymentSchedule?: (options: { autoIncludeScheduleYears: boolean; alignHistoricalScale: boolean }) => void;
+  scheduleImplOptions?: {
+    autoIncludeScheduleYears: boolean;
+    alignHistoricalScale: boolean;
+    alignCustomHistoricalToSchedule: boolean;
+  };
+  onUpdateScheduleImplOptions?: (opts: {
+    autoIncludeScheduleYears: boolean;
+    alignHistoricalScale: boolean;
+    alignCustomHistoricalToSchedule: boolean;
+  }) => void;
+  onImplementRepaymentSchedule?: (options: { autoIncludeScheduleYears: boolean; alignHistoricalScale: boolean; alignCustomHistoricalToSchedule?: boolean }) => void;
   onRevertScheduleSnapshot?: () => void;
   onUnlockScheduleYear?: (year: number) => void;
   initialShowScheduleStudio?: boolean;
@@ -128,6 +138,8 @@ export const FinancialDataEntry: React.FC<FinancialDataEntryProps> = ({
   isScheduleImplemented = false,
   lastImplementationResult = null,
   debtServiceCoverage = [],
+  scheduleImplOptions,
+  onUpdateScheduleImplOptions,
   onImplementRepaymentSchedule,
   onRevertScheduleSnapshot,
   onUnlockScheduleYear,
@@ -565,6 +577,8 @@ export const FinancialDataEntry: React.FC<FinancialDataEntryProps> = ({
           isScheduleImplemented={isScheduleImplemented}
           lastImplementationResult={lastImplementationResult}
           debtServiceCoverage={debtServiceCoverage}
+          scheduleImplOptions={scheduleImplOptions}
+          onUpdateScheduleImplOptions={onUpdateScheduleImplOptions}
           defaultInterestRatePct={assumptions.loanInterestRatePct ?? 15.5}
           existingTotalDebtForRescheduling={(() => {
             const histOnly = yearsData.filter(y => !y.isProjected);

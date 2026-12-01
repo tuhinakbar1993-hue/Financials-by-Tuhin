@@ -166,6 +166,7 @@ export default function App() {
   const [aiLoanAdjustmentSuccess, setAiLoanAdjustmentSuccess] = useState<string | null>(null);
   const [aiLoanAdjustmentError, setAiLoanAdjustmentError] = useState<string | null>(null);
   const aiLoanAdjustmentActiveRef = useRef<boolean>(false);
+  const scheduleVersionRef = useRef<number>(0);
 
   // Chartered Accountancy Audit & Instant Rectification State
   const [rectificationSnapshot, setRectificationSnapshot] = useState<InstantRectificationSnapshot | null>(null);
@@ -1169,27 +1170,42 @@ export default function App() {
       overridesPatch?: {
         verificationOverrides?: LoanUserVerificationOverrides;
         customProjectedOverrides?: Record<number, YearDataInput>;
-      }
+      },
+      resetFromSnapshotBaseline = false
     ) => {
-      if (!targetSchedule.isValid) return;
+      if (!targetSchedule.isValid || !targetSchedule.rows.some(r => !r.isDisbursement)) return;
 
-      if (!scheduleSnapshot) {
-        setScheduleSnapshot({
+      const cloneData = <T,>(v: T): T =>
+        typeof structuredClone === 'function' ? structuredClone(v) : JSON.parse(JSON.stringify(v));
+
+      let activeSnapshot = scheduleSnapshot;
+      if (!activeSnapshot) {
+        activeSnapshot = {
           capturedAt: new Date().toISOString(),
-          historicalYearsStore: JSON.parse(JSON.stringify(historicalYearsStore)),
-          customProjectedOverrides: JSON.parse(JSON.stringify(customProjectedOverrides)),
-          assumptions: JSON.parse(JSON.stringify(assumptions)),
-          autoFillConfigs: JSON.parse(JSON.stringify(autoFillConfigs)),
-          companyProfile: JSON.parse(JSON.stringify(companyProfile)),
-          cellOverrides: JSON.parse(JSON.stringify(cellOverrides)),
-        });
+          historicalYearsStore: cloneData(historicalYearsStore),
+          customProjectedOverrides: cloneData(customProjectedOverrides),
+          assumptions: cloneData(assumptions),
+          autoFillConfigs: cloneData(autoFillConfigs),
+          companyProfile: cloneData(companyProfile),
+          cellOverrides: cloneData(cellOverrides),
+        };
+        setScheduleSnapshot(activeSnapshot);
       }
+
+      const useCleanBaseline = resetFromSnapshotBaseline && Boolean(activeSnapshot);
+      const baseHistStore = useCleanBaseline
+        ? unlockYearDataRecord(activeSnapshot.historicalYearsStore)
+        : unlockYearDataRecord(historicalYearsStore);
+      const baseProjOverrides = useCleanBaseline
+        ? unlockYearDataRecord(overridesPatch?.customProjectedOverrides ?? activeSnapshot.customProjectedOverrides)
+        : unlockYearDataRecord(overridesPatch?.customProjectedOverrides ?? customProjectedOverrides);
+      const baseAssumptions = useCleanBaseline ? cloneData(activeSnapshot.assumptions) : assumptions;
 
       const res = implementRepaymentScheduleIntoModel({
         schedule: targetSchedule,
-        historicalYearsStore: unlockYearDataRecord(historicalYearsStore),
-        customProjectedOverrides: unlockYearDataRecord(overridesPatch?.customProjectedOverrides ?? customProjectedOverrides),
-        assumptions,
+        historicalYearsStore: baseHistStore,
+        customProjectedOverrides: baseProjOverrides,
+        assumptions: baseAssumptions,
         autoIncludeScheduleYears: options.autoIncludeScheduleYears,
         alignHistoricalScale: options.alignHistoricalScale,
         alignCustomHistoricalToSchedule: options.alignCustomHistoricalToSchedule,
@@ -1210,8 +1226,25 @@ export default function App() {
         return next;
       });
 
-      // Clear stale statement cellOverrides for years covered by the implemented schedule
-      clearCellOverridesForYears(res.coveredYears);
+      if (useCleanBaseline) {
+        const coveredSet = new Set(res.coveredYears);
+        const restoredOverrides: StatementCellOverrides = {};
+        for (const [k, yrMap] of Object.entries(activeSnapshot.cellOverrides)) {
+          const filtered: Record<number, number> = {};
+          for (const [yrStr, val] of Object.entries(yrMap)) {
+            if (!coveredSet.has(Number(yrStr))) {
+              filtered[Number(yrStr)] = val;
+            }
+          }
+          if (Object.keys(filtered).length > 0) {
+            restoredOverrides[k] = filtered;
+          }
+        }
+        setCellOverrides(restoredOverrides);
+      } else {
+        // Clear stale statement cellOverrides for years covered by the implemented schedule
+        clearCellOverridesForYears(res.coveredYears);
+      }
 
       setIsScheduleImplemented(true);
       setLastImplementationResult(res);
@@ -1232,15 +1265,21 @@ export default function App() {
 
   // Handler: Set Uploaded / Edited / Loaded Repayment Schedule & Dynamically Link into Financial Statements
   const handleSetParsedSchedule = useCallback(
-    (nextSchedule: ParsedRepaymentSchedule | null) => {
-      setParsedSchedule(nextSchedule);
+    (nextSchedule: ParsedRepaymentSchedule | null, options?: { preserveOverrides?: boolean }) => {
+      scheduleVersionRef.current += 1;
+
       if (!nextSchedule) {
+        setParsedSchedule(null);
+        setLoanVerificationOverrides({});
         if (scheduleSnapshot) {
           setHistoricalYearsStore(scheduleSnapshot.historicalYearsStore);
           setCustomProjectedOverrides(scheduleSnapshot.customProjectedOverrides);
           setAssumptions(scheduleSnapshot.assumptions);
           setAutoFillConfigs(scheduleSnapshot.autoFillConfigs);
-          setCompanyProfile(scheduleSnapshot.companyProfile);
+          setCompanyProfile(prev => ({
+            ...scheduleSnapshot.companyProfile,
+            financialYearEnd: prev.financialYearEnd,
+          }));
           setCellOverrides(scheduleSnapshot.cellOverrides);
           setScheduleSnapshot(null);
         } else {
@@ -1256,15 +1295,40 @@ export default function App() {
         return;
       }
 
-      if (nextSchedule.isValid) {
-        setAiLoanAdjustmentResult(null);
-        setAiLoanAdjustmentStatus(null);
-        setAiLoanAdjustmentSuccess(null);
-        setAiLoanAdjustmentError(null);
-        applyRepaymentScheduleToModel(nextSchedule, scheduleImplOptions);
+      // Reject invalid/empty parsed schedules cleanly instead of silently reverting or partially applying
+      if (!nextSchedule.isValid || !nextSchedule.rows.some(r => !r.isDisbursement)) {
+        return;
       }
+
+      const isReplacement = !options?.preserveOverrides;
+      const effectiveOverrides: LoanUserVerificationOverrides = isReplacement
+        ? {}
+        : loanVerificationOverrides;
+
+      if (isReplacement) {
+        setLoanVerificationOverrides({});
+      }
+
+      setParsedSchedule(nextSchedule);
+      setAiLoanAdjustmentResult(null);
+      setAiLoanAdjustmentStatus(null);
+      setAiLoanAdjustmentSuccess(null);
+      setAiLoanAdjustmentError(null);
+
+      applyRepaymentScheduleToModel(
+        nextSchedule,
+        scheduleImplOptions,
+        { verificationOverrides: effectiveOverrides },
+        true
+      );
     },
-    [scheduleSnapshot, scheduleImplOptions, applyRepaymentScheduleToModel, unlockYearDataRecord]
+    [
+      scheduleSnapshot,
+      scheduleImplOptions,
+      loanVerificationOverrides,
+      applyRepaymentScheduleToModel,
+      unlockYearDataRecord,
+    ]
   );
 
   // Handler: Implement Uploaded Repayment Schedule & Optimize Financial Statements
@@ -1284,7 +1348,7 @@ export default function App() {
     setAiLoanAdjustmentStatus(null);
     setAiLoanAdjustmentSuccess(null);
     setAiLoanAdjustmentError(null);
-    applyRepaymentScheduleToModel(parsedSchedule, normalizedOptions);
+    applyRepaymentScheduleToModel(parsedSchedule, normalizedOptions, undefined, true);
   };
 
   const aiLoanAdjustmentCacheRef = useRef<Map<string, AILoanAdjustmentResult>>(new Map());
@@ -1397,6 +1461,7 @@ export default function App() {
   const handleImplementAILoanAdjustment = useCallback(
     async (options: { autoIncludeScheduleYears: boolean; alignHistoricalScale: boolean }) => {
       if (!parsedSchedule || !parsedSchedule.isValid || aiLoanAdjustmentActiveRef.current) return;
+      const versionAtStart = scheduleVersionRef.current;
       aiLoanAdjustmentActiveRef.current = true;
       setIsAILoanAdjustmentRunning(true);
       setAiLoanAdjustmentError(null);
@@ -1420,7 +1485,9 @@ export default function App() {
           let pending = aiLoanAdjustmentInFlightRef.current.get(payloadBody);
           if (!pending) {
             pending = executeLoanAdjustmentFetchWithStream(payloadBody, (statusMsg) => {
-              setAiLoanAdjustmentStatus(statusMsg);
+              if (scheduleVersionRef.current === versionAtStart) {
+                setAiLoanAdjustmentStatus(statusMsg);
+              }
             }).finally(() => {
               aiLoanAdjustmentInFlightRef.current.delete(payloadBody);
             });
@@ -1432,6 +1499,10 @@ export default function App() {
             if (oldestKey) aiLoanAdjustmentCacheRef.current.delete(oldestKey);
           }
           aiLoanAdjustmentCacheRef.current.set(payloadBody, data);
+        }
+
+        if (scheduleVersionRef.current !== versionAtStart) {
+          return;
         }
 
         const appliedPlan: AILoanAdjustmentResult = {
@@ -1580,6 +1651,9 @@ export default function App() {
   const handleUpdateLoanVerificationOverrides = useCallback(
     (nextOverrides: LoanUserVerificationOverrides) => {
       setLoanVerificationOverrides(nextOverrides);
+      setAiLoanAdjustmentResult(null);
+      setAiLoanAdjustmentSuccess(null);
+      setAiLoanAdjustmentError(null);
       if (
         nextOverrides.applicableInterestRatePct !== undefined &&
         nextOverrides.applicableInterestRatePct !== assumptions.loanInterestRatePct
@@ -1788,6 +1862,10 @@ export default function App() {
         ...corrections,
       };
       setLoanVerificationOverrides(nextOverrides);
+      setAiLoanAdjustmentResult(null);
+      setAiLoanAdjustmentStatus(null);
+      setAiLoanAdjustmentSuccess(null);
+      setAiLoanAdjustmentError(null);
       if (!parsedSchedule) return;
       const modelYears = allYearsInputs.map(y => y.year);
       const updatedSchedule = applyScheduleMetadataCorrections(
@@ -1798,9 +1876,12 @@ export default function App() {
       );
       setParsedSchedule(updatedSchedule);
       if (updatedSchedule.isValid) {
-        applyRepaymentScheduleToModel(updatedSchedule, scheduleImplOptions, {
-          verificationOverrides: nextOverrides,
-        });
+        applyRepaymentScheduleToModel(
+          updatedSchedule,
+          scheduleImplOptions,
+          { verificationOverrides: nextOverrides },
+          false
+        );
       }
     },
     [
@@ -1816,12 +1897,17 @@ export default function App() {
   // Handler: Revert to Pre-Schedule Snapshot
   const handleRevertScheduleSnapshot = () => {
     if (!scheduleSnapshot) return;
+    scheduleVersionRef.current += 1;
     setHistoricalYearsStore(scheduleSnapshot.historicalYearsStore);
     setCustomProjectedOverrides(scheduleSnapshot.customProjectedOverrides);
     setAssumptions(scheduleSnapshot.assumptions);
     setAutoFillConfigs(scheduleSnapshot.autoFillConfigs);
-    setCompanyProfile(scheduleSnapshot.companyProfile);
+    setCompanyProfile(prev => ({
+      ...scheduleSnapshot.companyProfile,
+      financialYearEnd: prev.financialYearEnd,
+    }));
     setCellOverrides(scheduleSnapshot.cellOverrides);
+    setLoanVerificationOverrides({});
     setScheduleSnapshot(null);
     setIsScheduleImplemented(false);
     setLastImplementationResult(null);
@@ -2161,6 +2247,7 @@ export default function App() {
 
   // Handler: New Case Reset (clears all case-specific inputs, schedule, overrides, and generated projections while preserving templates & configurations)
   const handleConfirmNewCase = () => {
+    scheduleVersionRef.current += 1;
     const cleanHistYears = [
       ...(DEFAULT_PROJECTION_ASSUMPTIONS.selectedHistoricalYears || INITIAL_HISTORICAL_INPUTS.map(h => h.year)),
     ].sort((a, b) => a - b);
@@ -2472,6 +2559,8 @@ export default function App() {
               isScheduleImplemented={isScheduleImplemented}
               lastImplementationResult={lastImplementationResult}
               debtServiceCoverage={debtServiceCoverage}
+              scheduleImplOptions={scheduleImplOptions}
+              onUpdateScheduleImplOptions={setScheduleImplOptions}
               onImplementRepaymentSchedule={handleImplementRepaymentSchedule}
               onRevertScheduleSnapshot={handleRevertScheduleSnapshot}
               onUnlockScheduleYear={handleUnlockScheduleYear}
