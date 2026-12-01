@@ -2533,6 +2533,7 @@ function buildLoanIntegrationAuditWorksheet(
   const recon = report.reconciliation;
   const zeroVal = report.finalZeroBalance;
   const excludedCount = schedule?.preEffectiveDateRowsCount ?? 0;
+  const hasCapCols = report.rollForwardYears.some(y => (y.capitalizedInterest ?? 0) > 0.01);
   const rows: ExcelCellValue[][] = [
     [safeCompanyUpper(company)],
     ['COMPREHENSIVE LOAN RESCHEDULING RECONCILIATION, ROLL-FORWARD & 16-ITEM AUDIT CHECKLIST'],
@@ -2549,15 +2550,18 @@ function buildLoanIntegrationAuditWorksheet(
     ['Verified Opening Principal Used', nCell(recon.verifiedRescheduledPrincipal), 'Resolution Status', recon.userVerifiedOverride ? 'USER VERIFIED OVERRIDE' : recon.hasDiscrepancy ? 'PENDING REVIEW' : 'MATCHED'],
     [],
     ['3. CONTINUOUS LONG-TERM LOAN ROLL-FORWARD LEDGER (BALANCE SHEET TIE-OUT)'],
-    ['Financial Year', 'Phase', 'Opening LT Loan', 'Additions / Borrowed', 'Principal Repaid', 'Closing LT Loan', 'BS Long-Term Borrowings', 'Finance Cost', 'Continuity', 'Zero-Balance / Shortfall'],
+    hasCapCols
+      ? ['Financial Year', 'Phase', 'Opening LT Loan', 'Additions / Borrowed', 'Capitalized Int.', 'Principal Repaid', 'Closing LT Loan', 'BS Long-Term Borrowings', 'Finance Cost', 'Continuity', 'Zero-Balance / Shortfall']
+      : ['Financial Year', 'Phase', 'Opening LT Loan', 'Additions / Borrowed', 'Principal Repaid', 'Closing LT Loan', 'BS Long-Term Borrowings', 'Finance Cost', 'Continuity', 'Zero-Balance / Shortfall'],
     ...report.rollForwardYears.map((y, idx) => {
       const isTerminal = idx === report.rollForwardYears.length - 1;
       const unamortizedResidual = isTerminal && y.closingLongTermLoan > 0.05;
-      return [
+      const base = [
         `FY ${y.year}`,
         y.isProjected ? 'Projected' : 'Historical',
         nCell(y.openingLongTermLoan),
         nCell(y.additionalBorrowings),
+        ...(hasCapCols ? [nCell(y.capitalizedInterest ?? 0)] : []),
         nCell(y.principalRepayment),
         nCell(y.closingLongTermLoan),
         nCell(y.statementClosingLongTermLoan),
@@ -2565,6 +2569,7 @@ function buildLoanIntegrationAuditWorksheet(
         Math.abs(y.continuityGapFromPriorClosing) <= 0.05 ? 'OK' : 'BROKEN',
         y.hasNegativeClosingError ? 'NEGATIVE ERROR' : unamortizedResidual ? 'UNAMORTIZED RESIDUAL' : 'OK',
       ];
+      return base;
     }),
     [],
     ['4. FINAL ZERO-BALANCE VALIDATION'],
@@ -2577,7 +2582,7 @@ function buildLoanIntegrationAuditWorksheet(
     ...report.checklist.map(c => [c.code, c.label, c.severity.toUpperCase(), c.detail]),
   ];
   const ws = XLSX.utils.aoa_to_sheet(rows);
-  applyColumnWidths(ws, [16, 38, 22, 22, 18, 18, 22, 16, 14, 24]);
+  applyColumnWidths(ws, hasCapCols ? [16, 38, 22, 22, 18, 18, 18, 22, 16, 14, 24] : [16, 38, 22, 22, 18, 18, 22, 16, 14, 24]);
   return ws;
 }
 
@@ -2630,14 +2635,18 @@ function buildLoanIntegrationDocxElements(
     )
   );
   elems.push(new Paragraph({ spacing: { before: 80, after: 60 }, children: [] }));
+  const hasCapCols = report.rollForwardYears.some(y => (y.capitalizedInterest ?? 0) > 0.01);
   elems.push(
     createDocxTable(
-      ['FY', 'Phase', 'Opening Loan', 'Additions', 'Principal Repaid', 'Closing Loan', 'BS Long-Term Loan', 'Finance Cost', 'Status'],
+      hasCapCols
+        ? ['FY', 'Phase', 'Opening Loan', 'Additions', 'Cap. Int.', 'Principal Repaid', 'Closing Loan', 'BS Long-Term Loan', 'Finance Cost', 'Status']
+        : ['FY', 'Phase', 'Opening Loan', 'Additions', 'Principal Repaid', 'Closing Loan', 'BS Long-Term Loan', 'Finance Cost', 'Status'],
       report.rollForwardYears.map(y => [
         String(y.year),
         y.isProjected ? 'Projected' : 'Historical',
         y.openingLongTermLoan,
         y.additionalBorrowings,
+        ...(hasCapCols ? [y.capitalizedInterest ?? 0] : []),
         y.principalRepayment,
         y.closingLongTermLoan,
         y.statementClosingLongTermLoan,
@@ -2704,13 +2713,19 @@ function renderLoanIntegrationPdfPages(
     margin: { left: 14, right: 14 },
   });
   const afterReconY = ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 60) + 4;
+  const hasCapCols = report.rollForwardYears.some(y => (y.capitalizedInterest ?? 0) > 0.01);
   autoTable(doc, {
-    head: [['FY', 'Phase', 'Opening Loan', 'Additions', 'Principal Repaid', 'Closing Loan', 'BS Long-Term Loan', 'Finance Cost', 'Status']],
+    head: [
+      hasCapCols
+        ? ['FY', 'Phase', 'Opening Loan', 'Additions', 'Cap. Int.', 'Principal Repaid', 'Closing Loan', 'BS Long-Term Loan', 'Finance Cost', 'Status']
+        : ['FY', 'Phase', 'Opening Loan', 'Additions', 'Principal Repaid', 'Closing Loan', 'BS Long-Term Loan', 'Finance Cost', 'Status'],
+    ],
     body: report.rollForwardYears.map(y => [
       String(y.year),
       y.isProjected ? 'Projected' : 'Historical',
       fmtExportNum(y.openingLongTermLoan),
       fmtExportNum(y.additionalBorrowings),
+      ...(hasCapCols ? [fmtExportNum(y.capitalizedInterest ?? 0)] : []),
       fmtExportNum(y.principalRepayment),
       fmtExportNum(y.closingLongTermLoan),
       fmtExportNum(y.statementClosingLongTermLoan),

@@ -17,6 +17,9 @@ import {
   Calculator,
   Download,
   SlidersHorizontal,
+  Wand2,
+  Loader2,
+  X,
 } from 'lucide-react';
 import {
   CompanyProfile,
@@ -26,6 +29,7 @@ import {
   RepaymentScheduleSnapshot,
   LoanIntegrationReport,
   LoanUserVerificationOverrides,
+  AILoanAdjustmentResult,
 } from '../types/financial';
 import { ImplementScheduleResult } from '../services/financialEngine';
 import {
@@ -64,6 +68,17 @@ interface RepaymentScheduleStudioProps {
   loanVerificationOverrides?: LoanUserVerificationOverrides;
   onUpdateLoanVerificationOverrides?: (next: LoanUserVerificationOverrides) => void;
   onApplyScheduleMetadataCorrections?: (corrections: LoanUserVerificationOverrides) => void;
+  onImplementAILoanAdjustment?: (options: {
+    autoIncludeScheduleYears: boolean;
+    alignHistoricalScale: boolean;
+  }) => Promise<void> | void;
+  isAILoanAdjustmentRunning?: boolean;
+  aiLoanAdjustmentStatus?: string | null;
+  aiLoanAdjustmentSuccess?: string | null;
+  onDismissAILoanAdjustmentSuccess?: () => void;
+  aiLoanAdjustmentError?: string | null;
+  onDismissAILoanAdjustmentError?: () => void;
+  aiLoanAdjustmentResult?: AILoanAdjustmentResult | null;
 }
 
 function fmtAmt(val: number): string {
@@ -97,6 +112,14 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
   loanVerificationOverrides = {},
   onUpdateLoanVerificationOverrides,
   onApplyScheduleMetadataCorrections,
+  onImplementAILoanAdjustment,
+  isAILoanAdjustmentRunning = false,
+  aiLoanAdjustmentStatus = null,
+  aiLoanAdjustmentSuccess = null,
+  onDismissAILoanAdjustmentSuccess,
+  aiLoanAdjustmentError = null,
+  onDismissAILoanAdjustmentError,
+  aiLoanAdjustmentResult = null,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [isParsing, setIsParsing] = useState(false);
@@ -112,6 +135,7 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
   const [selectedFacilityId, setSelectedFacilityId] = useState<string>('consolidated');
   const [showRollForwardPanel, setShowRollForwardPanel] = useState<boolean>(true);
   const [showChecklistPanel, setShowChecklistPanel] = useState<boolean>(false);
+  const [showAILoanPanel, setShowAILoanPanel] = useState<boolean>(true);
   const [missingCorrectionsDraft, setMissingCorrectionsDraft] = useState<{
     disbursementDateRaw?: string;
     originalLoanAmount?: string;
@@ -1285,22 +1309,229 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
               </label>
             </div>
 
-            <button
-              type="button"
-              disabled={!parsedSchedule.isValid}
-              onClick={() =>
-                onImplementRepaymentSchedule({
-                  autoIncludeScheduleYears,
-                  alignHistoricalScale,
-                  alignCustomHistoricalToSchedule,
-                })
-              }
-              className="px-5 py-2.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white shadow-sm transition-all flex items-center justify-center gap-2 shrink-0"
-            >
-              <Play className="w-4 h-4 fill-white" />
-              Implement Repayment Schedule
-            </button>
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                disabled={!parsedSchedule.isValid || isAILoanAdjustmentRunning}
+                onClick={() =>
+                  onImplementRepaymentSchedule({
+                    autoIncludeScheduleYears,
+                    alignHistoricalScale,
+                    alignCustomHistoricalToSchedule,
+                  })
+                }
+                className="px-5 py-2.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white shadow-sm transition-all flex items-center justify-center gap-2 shrink-0"
+              >
+                <Play className="w-4 h-4 fill-white" />
+                Implement Repayment Schedule
+              </button>
+
+              {onImplementAILoanAdjustment && (
+                <button
+                  type="button"
+                  disabled={!parsedSchedule.isValid || isAILoanAdjustmentRunning}
+                  onClick={() =>
+                    void onImplementAILoanAdjustment({
+                      autoIncludeScheduleYears,
+                      alignHistoricalScale,
+                    })
+                  }
+                  title="Use AI to calculate year-wise Long-Term Loan balances & Finance Cost from the Repayment Schedule disbursement date to each reporting date across all previous and projected financial statements, settling Long-Term Loan to NIL in the final projected year."
+                  className="px-5 py-2.5 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white shadow-sm transition-all flex items-center justify-center gap-2 shrink-0"
+                >
+                  {isAILoanAdjustmentRunning ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Wand2 className="w-4 h-4" />
+                  )}
+                  {isAILoanAdjustmentRunning
+                    ? 'Calculating AI Loan Adjustment...'
+                    : 'Implement AI-Based Loan Adjustment'}
+                </button>
+              )}
+            </div>
           </div>
+
+          {isAILoanAdjustmentRunning && (
+            <div className="p-3.5 rounded-xl bg-indigo-50 border border-indigo-200 text-xs text-indigo-950 flex items-center gap-3 shadow-sm">
+              <Loader2 className="w-4 h-4 text-indigo-600 animate-spin shrink-0" />
+              <div>
+                <div className="font-bold">Processing AI-Based Loan Adjustment</div>
+                <p className="mt-0.5 text-indigo-800">
+                  {aiLoanAdjustmentStatus || 'Calculating period-adjusted Long-Term Loan balances & Finance Cost...'}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {aiLoanAdjustmentError && (
+            <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-300 text-xs text-rose-900 flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-start gap-2 min-w-0 flex-1">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-bold">AI-Based Loan Adjustment Temporarily Interrupted</div>
+                  <p className="mt-0.5 text-rose-800">{aiLoanAdjustmentError}</p>
+                  <p className="mt-1 text-[11px] text-rose-700 font-medium">
+                    All uploaded schedule files, inputs, and previous financial statement figures remain safely preserved.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {onImplementAILoanAdjustment && (
+                  <button
+                    type="button"
+                    disabled={!parsedSchedule.isValid || isAILoanAdjustmentRunning}
+                    onClick={() =>
+                      void onImplementAILoanAdjustment({
+                        autoIncludeScheduleYears,
+                        alignHistoricalScale,
+                      })
+                    }
+                    className="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-rose-700 hover:bg-rose-600 disabled:opacity-50 text-white shadow-sm flex items-center gap-1.5"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Retry AI Adjustment
+                  </button>
+                )}
+                {onDismissAILoanAdjustmentError && (
+                  <button
+                    type="button"
+                    onClick={onDismissAILoanAdjustmentError}
+                    aria-label="Dismiss AI loan adjustment error"
+                    className="text-rose-700 hover:text-rose-900 p-1 rounded"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {!isAILoanAdjustmentRunning && !aiLoanAdjustmentError && aiLoanAdjustmentSuccess && (
+            <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-300 text-xs text-emerald-950 flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-bold">AI-Based Loan Adjustment Applied &amp; Verified</div>
+                  <p className="mt-0.5 text-emerald-900">{aiLoanAdjustmentSuccess}</p>
+                </div>
+              </div>
+              {onDismissAILoanAdjustmentSuccess && (
+                <button
+                  type="button"
+                  onClick={onDismissAILoanAdjustmentSuccess}
+                  aria-label="Dismiss AI loan adjustment confirmation"
+                  className="text-emerald-700 hover:text-emerald-950 p-1 rounded shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          )}
+
+          {aiLoanAdjustmentResult && (
+            <div className="bg-indigo-50/60 border border-indigo-200 rounded-xl overflow-hidden text-xs">
+              <div className="px-4 py-3 bg-indigo-50 border-b border-indigo-200 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-indigo-600" />
+                  <span className="font-bold text-slate-900">
+                    AI-Based Loan Adjustment Applied Across Previous &amp; Projected Financial Statements
+                  </span>
+                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                    aiLoanAdjustmentResult.isFinalProjectedYearNil
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                      : 'bg-amber-50 text-amber-800 border-amber-300'
+                  }`}>
+                    {aiLoanAdjustmentResult.isFinalProjectedYearNil ? 'Final Year LT Loan: NIL (0)' : 'Terminal Balance Active'}
+                  </span>
+                  {aiLoanAdjustmentResult.deterministicVerified && (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded border bg-white text-indigo-800 border-indigo-200">
+                      IFRS 9 Verified · {aiLoanAdjustmentResult.modelUsed}
+                      {aiLoanAdjustmentResult.fallbackUsed ? ' (Backup Fallback)' : ''}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAILoanPanel(!showAILoanPanel)}
+                  className="text-[11px] font-semibold text-indigo-700 hover:text-indigo-900 flex items-center gap-1"
+                >
+                  {showAILoanPanel ? (
+                    <>
+                      Hide AI Breakdown <ChevronUp className="w-3.5 h-3.5" />
+                    </>
+                  ) : (
+                    <>
+                      Show AI Breakdown ({aiLoanAdjustmentResult.years.length} Years) <ChevronDown className="w-3.5 h-3.5" />
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {showAILoanPanel && (
+                <div className="p-4 space-y-3">
+                  <p className="text-[11px] text-slate-700 leading-relaxed">
+                    {aiLoanAdjustmentResult.methodologySummary}
+                  </p>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-[11px] font-mono">
+                    <div className="bg-white border border-indigo-200/80 rounded-lg p-2">
+                      <span className="font-sans text-[10px] text-slate-500 block">Investment / Rescheduled</span>
+                      <strong className="text-slate-900">{fmtAmt(aiLoanAdjustmentResult.investmentAmount)}</strong>
+                    </div>
+                    <div className="bg-white border border-indigo-200/80 rounded-lg p-2">
+                      <span className="font-sans text-[10px] text-slate-500 block">Disbursement Date</span>
+                      <strong className="text-slate-900">{aiLoanAdjustmentResult.disbursementDateISO || 'Schedule-Linked'}</strong>
+                    </div>
+                    <div className="bg-white border border-indigo-200/80 rounded-lg p-2">
+                      <span className="font-sans text-[10px] text-slate-500 block">Applicable Interest Rate</span>
+                      <strong className="text-indigo-800">{aiLoanAdjustmentResult.applicableInterestRatePct.toFixed(2)}% p.a.</strong>
+                    </div>
+                    <div className="bg-white border border-indigo-200/80 rounded-lg p-2">
+                      <span className="font-sans text-[10px] text-slate-500 block">Reporting Year-End</span>
+                      <strong className="text-slate-900">{aiLoanAdjustmentResult.reportingYearEnd}</strong>
+                    </div>
+                  </div>
+
+                  <div className="bg-white border border-indigo-200/80 rounded-lg overflow-x-auto">
+                    <table className="w-full text-[11px] font-mono">
+                      <thead className="bg-slate-100 text-slate-700 border-b border-slate-200">
+                        <tr>
+                          <th className="py-2 px-2.5 text-left font-sans font-semibold">FY</th>
+                          <th className="py-2 px-2.5 text-left font-sans font-semibold">Period</th>
+                          <th className="py-2 px-2.5 text-right font-sans font-semibold">Days</th>
+                          <th className="py-2 px-2.5 text-right font-sans font-semibold">Opening Loan</th>
+                          <th className="py-2 px-2.5 text-right font-sans font-semibold">Disb. Adj.</th>
+                          <th className="py-2 px-2.5 text-right font-sans font-semibold">Period Int.</th>
+                          <th className="py-2 px-2.5 text-right font-sans font-semibold text-rose-700">Principal Repaid</th>
+                          <th className="py-2 px-2.5 text-right font-sans font-semibold text-indigo-800">BS Long-Term Loan</th>
+                          <th className="py-2 px-2.5 text-right font-sans font-semibold text-amber-800">IS Finance Cost</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200/70 tabular-nums">
+                        {aiLoanAdjustmentResult.years.map(ay => (
+                          <tr key={ay.year} title={ay.reasoning} className="hover:bg-indigo-50/40">
+                            <td className="py-1.5 px-2.5 font-bold text-slate-900 whitespace-nowrap">
+                              {ay.year} {ay.isProjected ? '(P)' : '(H)'}
+                            </td>
+                            <td className="py-1.5 px-2.5 text-slate-600 whitespace-nowrap">
+                              {ay.periodStartISO} → {ay.periodEndISO}
+                            </td>
+                            <td className="py-1.5 px-2.5 text-right text-slate-600">{ay.activeDays}/{ay.fyTotalDays}</td>
+                            <td className="py-1.5 px-2.5 text-right">{fmtAmt(ay.openingLongTermLoan)}</td>
+                            <td className="py-1.5 px-2.5 text-right">{fmtAmt(ay.disbursementAdjustment)}</td>
+                            <td className="py-1.5 px-2.5 text-right">{fmtAmt(ay.periodInterestAccrued)}</td>
+                            <td className="py-1.5 px-2.5 text-right text-rose-700">{fmtAmt(ay.scheduledPrincipalRepayment)}</td>
+                            <td className="py-1.5 px-2.5 text-right font-bold text-indigo-900">{fmtAmt(ay.closingLongTermLoan)}</td>
+                            <td className="py-1.5 px-2.5 text-right font-semibold text-amber-800">{fmtAmt(ay.financeCostAdjustment)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Rescheduling Date Balance Reconciliation, Continuous BS Roll-Forward & 16-Item Pre-Output Checklist */}
           {loanIntegrationReport && (
@@ -1432,14 +1663,18 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
               </div>
 
               {/* Continuous Long-Term Loan Roll-Forward Table */}
-              {showRollForwardPanel && loanIntegrationReport.rollForwardYears.length > 0 && (
+              {showRollForwardPanel && loanIntegrationReport.rollForwardYears.length > 0 && (() => {
+                const hasAnyCap = loanIntegrationReport.rollForwardYears.some(r => (r.capitalizedInterest ?? 0) > 0.01);
+                return (
                 <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xs">
                   <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs">
                     <span className="font-bold text-slate-900">
                       Continuous Long-Term Loan Roll-Forward Ledger (Note 7.00 &amp; Balance Sheet Continuity)
                     </span>
                     <span className="text-[11px] text-slate-600 font-mono">
-                      Closing = Opening + Authorized Additions - Repayments
+                      {hasAnyCap
+                        ? 'Closing = Opening + Disbursements/Additions + Capitalized Int. - Repayments'
+                        : 'Closing = Opening + Authorized Additions - Repayments'}
                     </span>
                   </div>
                   <div className="overflow-x-auto">
@@ -1449,6 +1684,9 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
                           <th className="py-2 px-3 text-left font-sans font-semibold">FY</th>
                           <th className="py-2 px-3 text-right font-sans font-semibold">Opening Loan</th>
                           <th className="py-2 px-3 text-right font-sans font-semibold">Additions</th>
+                          {hasAnyCap && (
+                            <th className="py-2 px-3 text-right font-sans font-semibold text-indigo-700">Cap. Interest</th>
+                          )}
                           <th className="py-2 px-3 text-right font-sans font-semibold text-rose-700">Principal Repaid</th>
                           <th className="py-2 px-3 text-right font-sans font-semibold">Closing Loan</th>
                           <th className="py-2 px-3 text-right font-sans font-semibold">BS Closing</th>
@@ -1466,6 +1704,9 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
                             </td>
                             <td className="py-1.5 px-3 text-right">{fmtAmt(rf.openingLongTermLoan)}</td>
                             <td className="py-1.5 px-3 text-right">{fmtAmt(rf.additionalBorrowings)}</td>
+                            {hasAnyCap && (
+                              <td className="py-1.5 px-3 text-right text-indigo-700">{fmtAmt(rf.capitalizedInterest ?? 0)}</td>
+                            )}
                             <td className="py-1.5 px-3 text-right text-rose-700">{fmtAmt(rf.principalRepayment)}</td>
                             <td className="py-1.5 px-3 text-right font-semibold">{fmtAmt(rf.closingLongTermLoan)}</td>
                             <td className={`py-1.5 px-3 text-right font-bold ${
@@ -1480,7 +1721,8 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
                     </table>
                   </div>
                 </div>
-              )}
+                );
+              })()}
 
               {/* 16-Item Mandatory Pre-Output Validation Checklist */}
               {showChecklistPanel && (

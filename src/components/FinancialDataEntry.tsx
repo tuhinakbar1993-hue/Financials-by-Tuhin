@@ -33,6 +33,7 @@ import {
   FinancialYearEndOption,
   LoanIntegrationReport,
   LoanUserVerificationOverrides,
+  AILoanAdjustmentResult,
 } from '../types/financial';
 import {
   calculateFinancialRatios,
@@ -85,6 +86,17 @@ interface FinancialDataEntryProps {
   loanVerificationOverrides?: LoanUserVerificationOverrides;
   onUpdateLoanVerificationOverrides?: (next: LoanUserVerificationOverrides) => void;
   onApplyScheduleMetadataCorrections?: (corrections: LoanUserVerificationOverrides) => void;
+  onImplementAILoanAdjustment?: (options: {
+    autoIncludeScheduleYears: boolean;
+    alignHistoricalScale: boolean;
+  }) => Promise<void> | void;
+  isAILoanAdjustmentRunning?: boolean;
+  aiLoanAdjustmentStatus?: string | null;
+  aiLoanAdjustmentSuccess?: string | null;
+  onDismissAILoanAdjustmentSuccess?: () => void;
+  aiLoanAdjustmentError?: string | null;
+  onDismissAILoanAdjustmentError?: () => void;
+  aiLoanAdjustmentResult?: AILoanAdjustmentResult | null;
 }
 
 export const FinancialDataEntry: React.FC<FinancialDataEntryProps> = ({
@@ -126,6 +138,14 @@ export const FinancialDataEntry: React.FC<FinancialDataEntryProps> = ({
   loanVerificationOverrides = {},
   onUpdateLoanVerificationOverrides,
   onApplyScheduleMetadataCorrections,
+  onImplementAILoanAdjustment,
+  isAILoanAdjustmentRunning = false,
+  aiLoanAdjustmentStatus = null,
+  aiLoanAdjustmentSuccess = null,
+  onDismissAILoanAdjustmentSuccess,
+  aiLoanAdjustmentError = null,
+  onDismissAILoanAdjustmentError,
+  aiLoanAdjustmentResult = null,
 }) => {
   const [viewMode, setViewMode] = useState<'grid' | 'single'>('grid');
   const [selectedYear, setSelectedYear] = useState<number>(yearsData[0]?.year || 2023);
@@ -565,6 +585,14 @@ export const FinancialDataEntry: React.FC<FinancialDataEntryProps> = ({
           loanVerificationOverrides={loanVerificationOverrides}
           onUpdateLoanVerificationOverrides={onUpdateLoanVerificationOverrides}
           onApplyScheduleMetadataCorrections={onApplyScheduleMetadataCorrections}
+          onImplementAILoanAdjustment={onImplementAILoanAdjustment}
+          isAILoanAdjustmentRunning={isAILoanAdjustmentRunning}
+          aiLoanAdjustmentStatus={aiLoanAdjustmentStatus}
+          aiLoanAdjustmentSuccess={aiLoanAdjustmentSuccess}
+          onDismissAILoanAdjustmentSuccess={onDismissAILoanAdjustmentSuccess}
+          aiLoanAdjustmentError={aiLoanAdjustmentError}
+          onDismissAILoanAdjustmentError={onDismissAILoanAdjustmentError}
+          aiLoanAdjustmentResult={aiLoanAdjustmentResult}
         />
       )}
 

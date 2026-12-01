@@ -6,7 +6,7 @@
  * BBA, Heriot Watt University, UK · MBA, University of Chittagong
  */
 
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { HeaderNav } from './components/HeaderNav';
 import { DeveloperFirstLookCard } from './components/DeveloperFirstLookCard';
 import { StatementsViewer } from './components/StatementsViewer';
@@ -50,6 +50,8 @@ import {
   saveStatementConfigAsDefault,
   clearSavedDefaultStatementConfig,
   computeComprehensiveLoanIntegration,
+  buildAILoanAdjustmentRequestPayload,
+  applyAIBasedLoanAdjustmentToModel,
 } from './services/financialEngine';
 import {
   runComprehensiveCharteredAudit,
@@ -92,6 +94,7 @@ import {
   InstantRectificationSnapshot,
   LoanIntegrationReport,
   LoanUserVerificationOverrides,
+  AILoanAdjustmentResult,
 } from './types/financial';
 
 export default function App() {
@@ -157,6 +160,12 @@ export default function App() {
     alignHistoricalScale: true,
     alignCustomHistoricalToSchedule: false,
   });
+  const [aiLoanAdjustmentResult, setAiLoanAdjustmentResult] = useState<AILoanAdjustmentResult | null>(null);
+  const [isAILoanAdjustmentRunning, setIsAILoanAdjustmentRunning] = useState<boolean>(false);
+  const [aiLoanAdjustmentStatus, setAiLoanAdjustmentStatus] = useState<string | null>(null);
+  const [aiLoanAdjustmentSuccess, setAiLoanAdjustmentSuccess] = useState<string | null>(null);
+  const [aiLoanAdjustmentError, setAiLoanAdjustmentError] = useState<string | null>(null);
+  const aiLoanAdjustmentActiveRef = useRef<boolean>(false);
 
   // Chartered Accountancy Audit & Instant Rectification State
   const [rectificationSnapshot, setRectificationSnapshot] = useState<InstantRectificationSnapshot | null>(null);
@@ -353,6 +362,8 @@ export default function App() {
 
   // Comprehensive Date-Wise Loan Recognition, Roll-Forward & 16-Item Pre-Output Validation Report
   const loanIntegrationReport: LoanIntegrationReport = useMemo(() => {
+    const canReuseCalcStatements =
+      Object.keys(cellOverrides).length === 0 && statementConfig.every(c => c.isVisible);
     return computeComprehensiveLoanIntegration({
       allYearsInputs,
       companyProfile,
@@ -360,6 +371,15 @@ export default function App() {
       parsedSchedule,
       isScheduleImplemented,
       verificationOverrides: loanVerificationOverrides,
+      precomputedStatements: canReuseCalcStatements
+        ? {
+            fixedAssetsSchedule,
+            incomeStatements,
+            cashFlowStatements,
+            equityStatements,
+            balanceSheets,
+          }
+        : undefined,
     });
   }, [
     allYearsInputs,
@@ -368,6 +388,13 @@ export default function App() {
     parsedSchedule,
     isScheduleImplemented,
     loanVerificationOverrides,
+    cellOverrides,
+    statementConfig,
+    fixedAssetsSchedule,
+    incomeStatements,
+    cashFlowStatements,
+    equityStatements,
+    balanceSheets,
   ]);
 
   // Comprehensive Chartered Accountancy Audit Report
@@ -409,8 +436,22 @@ export default function App() {
 
   // Synchronize parsed schedule year-wise aggregation when FY end or model years change
   const modelYearsKey = useMemo(() => allYearsInputs.map(y => y.year).join(','), [allYearsInputs]);
+  const lastScheduleSyncRef = useRef<{ schedule: ParsedRepaymentSchedule | null; key: string }>({
+    schedule: null,
+    key: '',
+  });
   useEffect(() => {
-    if (!parsedSchedule) return;
+    if (!parsedSchedule) {
+      lastScheduleSyncRef.current = { schedule: null, key: '' };
+      return;
+    }
+    const syncKey = `${companyProfile.financialYearEnd}|${modelYearsKey}|${Boolean(parsedSchedule.includePreEffectiveRows)}`;
+    if (
+      lastScheduleSyncRef.current.schedule === parsedSchedule &&
+      lastScheduleSyncRef.current.key === syncKey
+    ) {
+      return;
+    }
     const modelYears = modelYearsKey ? modelYearsKey.split(',').map(Number) : [];
     const rebuilt = rebuildScheduleSummaries(
       parsedSchedule.rows,
@@ -431,7 +472,10 @@ export default function App() {
       preCnt: rebuilt.preEffectiveDateRowsCount,
     });
     if (prevKey !== nextKey) {
+      lastScheduleSyncRef.current = { schedule: rebuilt, key: syncKey };
       setParsedSchedule(rebuilt);
+    } else {
+      lastScheduleSyncRef.current = { schedule: parsedSchedule, key: syncKey };
     }
   }, [companyProfile.financialYearEnd, modelYearsKey, parsedSchedule]);
 
@@ -1205,10 +1249,18 @@ export default function App() {
         }
         setIsScheduleImplemented(false);
         setLastImplementationResult(null);
+        setAiLoanAdjustmentResult(null);
+        setAiLoanAdjustmentStatus(null);
+        setAiLoanAdjustmentSuccess(null);
+        setAiLoanAdjustmentError(null);
         return;
       }
 
       if (nextSchedule.isValid) {
+        setAiLoanAdjustmentResult(null);
+        setAiLoanAdjustmentStatus(null);
+        setAiLoanAdjustmentSuccess(null);
+        setAiLoanAdjustmentError(null);
         applyRepaymentScheduleToModel(nextSchedule, scheduleImplOptions);
       }
     },
@@ -1228,8 +1280,301 @@ export default function App() {
     };
     setScheduleImplOptions(normalizedOptions);
     if (!parsedSchedule || !parsedSchedule.isValid) return;
+    setAiLoanAdjustmentResult(null);
+    setAiLoanAdjustmentStatus(null);
+    setAiLoanAdjustmentSuccess(null);
+    setAiLoanAdjustmentError(null);
     applyRepaymentScheduleToModel(parsedSchedule, normalizedOptions);
   };
+
+  const aiLoanAdjustmentCacheRef = useRef<Map<string, AILoanAdjustmentResult>>(new Map());
+  const aiLoanAdjustmentInFlightRef = useRef<Map<string, Promise<AILoanAdjustmentResult>>>(new Map());
+
+  const executeLoanAdjustmentFetchWithStream = async (
+    payloadBody: string,
+    onStatus: (msg: string) => void
+  ): Promise<AILoanAdjustmentResult> => {
+    const attemptFetch = async (): Promise<AILoanAdjustmentResult> => {
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 65_000);
+      try {
+        const resp = await fetch('/api/loan-adjustment/calculate?stream=1', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'text/event-stream',
+          },
+          body: payloadBody,
+          signal: controller.signal,
+        });
+
+        const contentType = resp.headers.get('content-type') || '';
+        if (contentType.includes('text/event-stream') && resp.body) {
+          const reader = resp.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          let finalResult: AILoanAdjustmentResult | null = null;
+          let streamError: string | null = null;
+
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+            let sepIdx = buffer.indexOf('\n\n');
+            while (sepIdx !== -1) {
+              const rawEvent = buffer.slice(0, sepIdx);
+              buffer = buffer.slice(sepIdx + 2);
+              const dataLines = rawEvent
+                .split('\n')
+                .filter(line => line.startsWith('data:'))
+                .map(line => line.slice(5).trim());
+              if (dataLines.length > 0) {
+                try {
+                  const evt = JSON.parse(dataLines.join('\n')) as {
+                    type?: string;
+                    message?: string;
+                    data?: AILoanAdjustmentResult;
+                    error?: string;
+                  };
+                  if (evt.type === 'status' && evt.message) {
+                    onStatus(evt.message);
+                  } else if (evt.type === 'result' && evt.data) {
+                    finalResult = evt.data;
+                  } else if (evt.type === 'error') {
+                    streamError = evt.error || 'AI-Based Loan Adjustment failed.';
+                  }
+                } catch {
+                  // Ignore heartbeat / partial frame lines
+                }
+              }
+              sepIdx = buffer.indexOf('\n\n');
+            }
+          }
+
+          if (streamError) {
+            throw new Error(streamError);
+          }
+          if (!finalResult || !Array.isArray(finalResult.years)) {
+            throw new Error('Incomplete response received from AI service. Click Retry to recalculate cleanly — all your inputs are preserved.');
+          }
+          return finalResult;
+        }
+
+        const resJson = (await resp.json().catch(() => ({}))) as AILoanAdjustmentResult & { error?: string };
+        if (!resp.ok || !Array.isArray(resJson.years)) {
+          const err = new Error(resJson.error || `AI Loan Adjustment failed (HTTP ${resp.status}).`) as Error & { status?: number };
+          err.status = resp.status;
+          throw err;
+        }
+        return resJson;
+      } finally {
+        window.clearTimeout(timeoutId);
+      }
+    };
+
+    try {
+      return await attemptFetch();
+    } catch (firstErr) {
+      const errObj = firstErr as Error & { status?: number; name?: string };
+      const msg = (errObj?.message || '').toLowerCase();
+      const isTransientClientTransport =
+        errObj?.name === 'AbortError' ||
+        errObj?.status === 502 ||
+        errObj?.status === 504 ||
+        msg.includes('failed to fetch') ||
+        msg.includes('network') ||
+        msg.includes('load failed');
+      if (isTransientClientTransport) {
+        onStatus('Temporary connection interruption — reconnecting to AI calculation service...');
+        await new Promise(resolve => window.setTimeout(resolve, 900));
+        return await attemptFetch();
+      }
+      throw firstErr;
+    }
+  };
+
+  // Handler: Implement AI-Based Loan Adjustment (User-Controlled Resilient Server AI + Deterministic IFRS 9 Verification)
+  const handleImplementAILoanAdjustment = useCallback(
+    async (options: { autoIncludeScheduleYears: boolean; alignHistoricalScale: boolean }) => {
+      if (!parsedSchedule || !parsedSchedule.isValid || aiLoanAdjustmentActiveRef.current) return;
+      aiLoanAdjustmentActiveRef.current = true;
+      setIsAILoanAdjustmentRunning(true);
+      setAiLoanAdjustmentError(null);
+      setAiLoanAdjustmentSuccess(null);
+      setAiLoanAdjustmentStatus('Preparing Repayment Schedule timeline and checking cache...');
+      try {
+        const payload = buildAILoanAdjustmentRequestPayload({
+          schedule: parsedSchedule,
+          allYearsInputs,
+          financialYearEnd: companyProfile.financialYearEnd,
+          assumptions,
+          verificationOverrides: loanVerificationOverrides,
+          autoIncludeScheduleYears: options.autoIncludeScheduleYears,
+        });
+
+        const payloadBody = JSON.stringify(payload);
+        let data = aiLoanAdjustmentCacheRef.current.get(payloadBody);
+        if (data) {
+          setAiLoanAdjustmentStatus('Validating cached verified loan adjustment across financial statements...');
+        } else {
+          let pending = aiLoanAdjustmentInFlightRef.current.get(payloadBody);
+          if (!pending) {
+            pending = executeLoanAdjustmentFetchWithStream(payloadBody, (statusMsg) => {
+              setAiLoanAdjustmentStatus(statusMsg);
+            }).finally(() => {
+              aiLoanAdjustmentInFlightRef.current.delete(payloadBody);
+            });
+            aiLoanAdjustmentInFlightRef.current.set(payloadBody, pending);
+          }
+          data = await pending;
+          if (aiLoanAdjustmentCacheRef.current.size >= 16) {
+            const oldestKey = aiLoanAdjustmentCacheRef.current.keys().next().value;
+            if (oldestKey) aiLoanAdjustmentCacheRef.current.delete(oldestKey);
+          }
+          aiLoanAdjustmentCacheRef.current.set(payloadBody, data);
+        }
+
+        const appliedPlan: AILoanAdjustmentResult = {
+          ...data,
+          appliedAt: new Date().toISOString(),
+        };
+
+        setAiLoanAdjustmentStatus('Applying adjusted Long-Term Loan & Finance Cost and verifying Balance Sheet & Cash Flow integrity...');
+
+        const res = applyAIBasedLoanAdjustmentToModel({
+          aiPlan: appliedPlan,
+          schedule: parsedSchedule,
+          historicalYearsStore: unlockYearDataRecord(historicalYearsStore),
+          customProjectedOverrides: unlockYearDataRecord(customProjectedOverrides),
+          assumptions,
+          autoIncludeScheduleYears: options.autoIncludeScheduleYears,
+          alignHistoricalScale: options.alignHistoricalScale,
+          verificationOverrides: loanVerificationOverrides,
+          financialYearEnd: companyProfile.financialYearEnd,
+        });
+
+        // Validate updated Balance Sheets, Cash Flows, and final projected LT Loan BEFORE committing state
+        const histOrderedCheck = (res.assumptions.selectedHistoricalYears || [])
+          .slice()
+          .sort((a, b) => a - b)
+          .map(y => res.historicalYearsStore[y])
+          .filter(Boolean);
+        const baseHistCheck = histOrderedCheck[histOrderedCheck.length - 1];
+        const projFallbackCheck = baseHistCheck ? generateProjectedYears(baseHistCheck, res.assumptions) : [];
+        const projOrderedCheck = (res.assumptions.selectedProjectedYears || [])
+          .slice()
+          .sort((a, b) => a - b)
+          .map(y => res.customProjectedOverrides[y] || projFallbackCheck.find(p => p.year === y))
+          .filter(Boolean) as YearDataInput[];
+        const orderedCheck = [...histOrderedCheck, ...projOrderedCheck];
+
+        if (orderedCheck.length === 0) {
+          throw new Error('Loan adjustment validation failed: no active financial years remain after application.');
+        }
+
+        const coveredSet = new Set(res.coveredYears);
+        const nextCheckOverrides: StatementCellOverrides = {};
+        for (const [k, yrMap] of Object.entries(cellOverrides)) {
+          const filteredMap: Record<number, number> = {};
+          for (const [yrStr, val] of Object.entries(yrMap)) {
+            if (!coveredSet.has(Number(yrStr))) {
+              filteredMap[Number(yrStr)] = val;
+            }
+          }
+          if (Object.keys(filteredMap).length > 0) {
+            nextCheckOverrides[k] = filteredMap;
+          }
+        }
+        const checkOpts = { statementConfig, cellOverrides: nextCheckOverrides };
+        const checkFa = calculateScheduleOfFixedAssets(orderedCheck, checkOpts);
+        const checkInc = calculateIncomeStatement(orderedCheck, checkFa, checkOpts);
+        const checkCf = calculateCashFlowStatement(orderedCheck, checkInc, checkFa, checkOpts);
+        const checkEq = calculateEquityStatement(orderedCheck, checkInc, checkOpts);
+        const checkBs = calculateBalanceSheet(orderedCheck, checkEq, checkFa, checkCf, checkOpts, checkInc);
+
+        const unbalancedYear = checkBs.find(b => Math.abs(b.balanceCheck) >= 0.05);
+        if (unbalancedYear) {
+          throw new Error(
+            `Post-adjustment Balance Sheet validation detected an imbalance in FY ${unbalancedYear.year} (${unbalancedYear.balanceCheck.toFixed(2)}). Your previous statements remain untouched.`
+          );
+        }
+        const unreconciledCf = checkCf.find(c => c.reconciliationStatus !== 'RECONCILED');
+        if (unreconciledCf) {
+          throw new Error(
+            `Post-adjustment Cash Flow validation failed to reconcile in FY ${unreconciledCf.year}. Your previous statements remain untouched.`
+          );
+        }
+        const finalProjBs = checkBs.filter(b => projOrderedCheck.some(p => p.year === b.year)).pop();
+        if (finalProjBs && Math.abs(finalProjBs.longTermBorrowings) >= 0.01) {
+          throw new Error(
+            `Final projected FY ${finalProjBs.year} Long-Term Loan must be NIL (0), got ${finalProjBs.longTermBorrowings.toFixed(2)}. Your previous statements remain untouched.`
+          );
+        }
+
+        if (!scheduleSnapshot) {
+          const cloneObj = <T,>(v: T): T =>
+            typeof structuredClone === 'function' ? structuredClone(v) : JSON.parse(JSON.stringify(v));
+          setScheduleSnapshot({
+            capturedAt: new Date().toISOString(),
+            historicalYearsStore: cloneObj(historicalYearsStore),
+            customProjectedOverrides: cloneObj(customProjectedOverrides),
+            assumptions: cloneObj(assumptions),
+            autoFillConfigs: cloneObj(autoFillConfigs),
+            companyProfile: cloneObj(companyProfile),
+            cellOverrides: cloneObj(cellOverrides),
+          });
+        }
+
+        setHistoricalYearsStore(res.historicalYearsStore);
+        setCustomProjectedOverrides(res.customProjectedOverrides);
+        setAssumptions(res.assumptions);
+        setInputMode('automatic');
+        setAutoFillConfigs(prev => {
+          const next = { ...prev };
+          delete next.financeCost;
+          delete next.repaymentOfBorrowings;
+          return next;
+        });
+        clearCellOverridesForYears(res.coveredYears);
+        setIsScheduleImplemented(true);
+        setLastImplementationResult(res);
+        setAiLoanAdjustmentResult(appliedPlan);
+
+        const modelNote = appliedPlan.fallbackUsed
+          ? `${appliedPlan.modelUsed} (automatic backup fallback)`
+          : appliedPlan.modelUsed;
+        const finalYrLabel = finalProjBs ? `FY ${finalProjBs.year}` : 'final projected year';
+        setAiLoanAdjustmentSuccess(
+          `AI-Based Loan Adjustment verified via ${modelNote} across ${appliedPlan.years.length} years: all Balance Sheets balance to 0.00, all Cash Flows reconcile cleanly, and Long-Term Loan in ${finalYrLabel} is NIL (0).`
+        );
+      } catch (err) {
+        setAiLoanAdjustmentError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to complete AI-Based Loan Adjustment. All uploaded files and prior calculations are preserved.'
+        );
+      } finally {
+        aiLoanAdjustmentActiveRef.current = false;
+        setAiLoanAdjustmentStatus(null);
+        setIsAILoanAdjustmentRunning(false);
+      }
+    },
+    [
+      parsedSchedule,
+      allYearsInputs,
+      companyProfile,
+      assumptions,
+      loanVerificationOverrides,
+      scheduleSnapshot,
+      historicalYearsStore,
+      customProjectedOverrides,
+      autoFillConfigs,
+      cellOverrides,
+      statementConfig,
+      unlockYearDataRecord,
+      clearCellOverridesForYears,
+    ]
+  );
 
   // Handler: Live Update of Historical Loan Movements, Verification Overrides & Authorized Additional Borrowings
   const handleUpdateLoanVerificationOverrides = useCallback(
@@ -1480,6 +1825,10 @@ export default function App() {
     setScheduleSnapshot(null);
     setIsScheduleImplemented(false);
     setLastImplementationResult(null);
+    setAiLoanAdjustmentResult(null);
+    setAiLoanAdjustmentStatus(null);
+    setAiLoanAdjustmentSuccess(null);
+    setAiLoanAdjustmentError(null);
   };
 
   // Handler: Explicitly Unlock Schedule Protection for a Single Financial Year
@@ -1832,6 +2181,10 @@ export default function App() {
     setLastImplementationResult(null);
     setOpenScheduleStudio(false);
     setLoanVerificationOverrides({});
+    setAiLoanAdjustmentResult(null);
+    setAiLoanAdjustmentStatus(null);
+    setAiLoanAdjustmentSuccess(null);
+    setAiLoanAdjustmentError(null);
     setScheduleImplOptions({
       autoIncludeScheduleYears: true,
       alignHistoricalScale: true,
@@ -2127,6 +2480,14 @@ export default function App() {
               loanVerificationOverrides={loanVerificationOverrides}
               onUpdateLoanVerificationOverrides={handleUpdateLoanVerificationOverrides}
               onApplyScheduleMetadataCorrections={handleApplyScheduleMetadataCorrections}
+              onImplementAILoanAdjustment={handleImplementAILoanAdjustment}
+              isAILoanAdjustmentRunning={isAILoanAdjustmentRunning}
+              aiLoanAdjustmentStatus={aiLoanAdjustmentStatus}
+              aiLoanAdjustmentSuccess={aiLoanAdjustmentSuccess}
+              onDismissAILoanAdjustmentSuccess={() => setAiLoanAdjustmentSuccess(null)}
+              aiLoanAdjustmentError={aiLoanAdjustmentError}
+              onDismissAILoanAdjustmentError={() => setAiLoanAdjustmentError(null)}
+              aiLoanAdjustmentResult={aiLoanAdjustmentResult}
             />
           )}
 

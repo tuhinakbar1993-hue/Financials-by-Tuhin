@@ -129,6 +129,7 @@ export interface YearDataInput {
   preEffectiveActualPrincipalRepayments?: number;
   postEffectivePrincipalRepayment?: number;
   postEffectiveFinanceCost?: number;
+  capitalizedInterest?: number;
 }
 
 export interface FixedAssetCategory {
@@ -575,6 +576,7 @@ export interface ProjectedFormatYearData {
   // Optional Note 7.00 Long-Term Loan Roll-Forward breakdown
   note7LoanOpening?: number;
   note7LoanAdded?: number;
+  note7CapitalizedInterest?: number;
   note7LoanRepaid?: number;
 }
 
@@ -741,6 +743,7 @@ export interface LoanRollForwardYear {
   financeCost: number;
   scheduledProfit: number;
   preEffectiveFinanceCost: number;
+  capitalizedInterest?: number;
   totalAnnualInstallment: number;
   hasNegativeClosingError: boolean;
   continuityGapFromPriorClosing: number;
@@ -910,5 +913,42 @@ export interface InstantRectificationSnapshot {
   assumptions: ProjectionAssumptions;
   cellOverrides: StatementCellOverrides;
 }
+
+// ---------------- AI-BASED LOAN ADJUSTMENT TYPES ---------------- //
+export interface AILoanAdjustmentYearPlan {
+  year: number;
+  isProjected: boolean;
+  periodStartISO: string;
+  periodEndISO: string;
+  activeDays: number;
+  fyTotalDays: number;
+  applicableInterestRatePct: number;
+  openingLongTermLoan: number;
+  disbursementAdjustment: number;
+  periodInterestAccrued: number;
+  capitalizedInterestAdjustment: number;
+  scheduledPrincipalRepayment: number;
+  closingLongTermLoan: number;
+  financeCostAdjustment: number;
+  reasoning: string;
+}
+
+export interface AILoanAdjustmentResult {
+  generatedAt: string;
+  modelUsed: string;
+  methodologySummary: string;
+  disbursementDateISO: string;
+  reportingYearEnd: string;
+  investmentAmount: number;
+  applicableInterestRatePct: number;
+  isFinalProjectedYearNil: boolean;
+  years: AILoanAdjustmentYearPlan[];
+  appliedAt?: string;
+  fallbackUsed?: boolean;
+  attemptsCount?: number;
+  deterministicVerified?: boolean;
+  validationWarnings?: string[];
+}
+
 
 

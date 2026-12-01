@@ -544,7 +544,19 @@ function buildSingleFacilitySchedule(
     r => !r.isDisbursement && (includePreEffective || !r.isPreEffectiveDate)
   );
   const rawTotalPrincipal = r2(effectiveActiveRows.reduce((s, r) => s + r.instPrincipal, 0));
-  const openingPrincipal = resolveOpeningPrincipalFromMeta(facilityMeta, disbRow, rawTotalPrincipal);
+  const firstIncludedRepRow = effectiveActiveRows[0];
+  const isCapitalizedAboveInvestment = Boolean(
+    !facilityMeta.rescheduledPrincipal &&
+      facilityMeta.investmentMade &&
+      facilityMeta.investmentMade > 0 &&
+      rawTotalPrincipal > facilityMeta.investmentMade * 1.0001 &&
+      firstIncludedRepRow &&
+      firstIncludedRepRow.balance > 0 &&
+      Math.abs((firstIncludedRepRow.balance + firstIncludedRepRow.instPrincipal) - rawTotalPrincipal) <= 2.0
+  );
+  const openingPrincipal = isCapitalizedAboveInvestment
+    ? rawTotalPrincipal
+    : resolveOpeningPrincipalFromMeta(facilityMeta, disbRow, rawTotalPrincipal);
 
   let runningBalance = openingPrincipal;
   let repCounter = 0;
@@ -553,12 +565,14 @@ function buildSingleFacilitySchedule(
 
   const normalizedRows = mappedRows.map(row => {
     if (row.isDisbursement) {
-      const disbBal = shouldRecalcBalances
-        ? openingPrincipal
-        : row.balance > 0
-          ? r2(row.balance)
-          : openingPrincipal;
-      runningBalance = disbBal;
+      const disbBal = isCapitalizedAboveInvestment
+        ? r2(row.balance > 0 ? row.balance : facilityMeta.investmentMade!)
+        : shouldRecalcBalances
+          ? openingPrincipal
+          : row.balance > 0
+            ? r2(row.balance)
+            : openingPrincipal;
+      runningBalance = isCapitalizedAboveInvestment ? openingPrincipal : disbBal;
       return {
         ...row,
         installmentNo: 0,
@@ -649,8 +663,16 @@ function buildSingleFacilitySchedule(
     byYear.set(row.financialYear, existing);
   }
 
-  if ((facilityMeta.rescheduledPrincipal || facilityMeta.investmentMade || 0) > 0) {
-    const disbAmt = r2(facilityMeta.rescheduledPrincipal || facilityMeta.investmentMade || openingPrincipal);
+  if ((facilityMeta.rescheduledPrincipal || facilityMeta.investmentMade || facilityMeta.openingOutstandingPrincipal || openingPrincipal || 0) > 0) {
+    const disbAmt = r2(
+      isCapitalizedAboveInvestment
+        ? facilityMeta.investmentMade!
+        : facilityMeta.openingOutstandingPrincipal &&
+            facilityMeta.rescheduledPrincipal &&
+            facilityMeta.openingOutstandingPrincipal < facilityMeta.rescheduledPrincipal
+          ? facilityMeta.openingOutstandingPrincipal
+          : (facilityMeta.investmentMade || facilityMeta.rescheduledPrincipal || openingPrincipal)
+    );
     const hasDisbAmount = Array.from(byYear.values()).some(s => s.disbursementAmount > 0);
     if (!hasDisbAmount && disbAmt > 0) {
       const firstYear = effectiveDateISO
@@ -659,6 +681,20 @@ function buildSingleFacilitySchedule(
       const entry = byYear.get(firstYear);
       if (entry) {
         entry.disbursementAmount = disbAmt;
+      } else {
+        byYear.set(firstYear, {
+          financialYear: firstYear,
+          installmentCount: 0,
+          totalPrincipal: 0,
+          totalProfit: 0,
+          totalGestationPayment: 0,
+          totalOverdueGestation: 0,
+          totalOverdueProfit: 0,
+          totalDebtService: 0,
+          disbursementAmount: disbAmt,
+          closingBalance: disbAmt,
+          isSelectedInModel: selectedSet.has(firstYear),
+        });
       }
     }
   }
@@ -697,10 +733,13 @@ function buildSingleFacilitySchedule(
     facilityId,
     facilityName,
     interval: normalizedInterval || facilityMeta.interval,
-    rescheduledPrincipal: facilityMeta.rescheduledPrincipal ?? facilityMeta.investmentMade ?? openingPrincipal,
+    rescheduledPrincipal: isCapitalizedAboveInvestment
+      ? openingPrincipal
+      : facilityMeta.rescheduledPrincipal ?? facilityMeta.investmentMade ?? openingPrincipal,
     investmentMade: facilityMeta.investmentMade ?? facilityMeta.rescheduledPrincipal ?? openingPrincipal,
-    openingOutstandingPrincipal:
-      facilityMeta.openingOutstandingPrincipal ?? (disbRow && disbRow.balance > 0 ? disbRow.balance : undefined),
+    openingOutstandingPrincipal: isCapitalizedAboveInvestment
+      ? facilityMeta.openingOutstandingPrincipal ?? facilityMeta.investmentMade
+      : facilityMeta.openingOutstandingPrincipal ?? (disbRow && disbRow.balance > 0 ? disbRow.balance : undefined),
     effectiveDate: facilityMeta.effectiveDate ?? facilityMeta.disbursementDate ?? disbRow?.emiDateRaw,
     effectiveDateISO,
     disbursementDate: facilityMeta.disbursementDate ?? facilityMeta.effectiveDate ?? disbRow?.emiDateRaw,
@@ -980,7 +1019,8 @@ export function rebuildScheduleSummaries(
     );
   }
 
-  const refPrincipal = metadata.rescheduledPrincipal ?? metadata.investmentMade ?? consolidatedOpeningPrincipal;
+  const primaryMeta = facilities[0].metadata;
+  const refPrincipal = metadata.rescheduledPrincipal ?? (facilities.length === 1 ? primaryMeta.rescheduledPrincipal : undefined) ?? metadata.investmentMade ?? consolidatedOpeningPrincipal;
   if (refPrincipal > 0 && includedRepRows.length > 0) {
     const loanDiff = Math.abs(grandTotalPrincipal - refPrincipal);
     if (loanDiff > 5) {
@@ -1006,8 +1046,6 @@ export function rebuildScheduleSummaries(
         }))
       );
 
-  const primaryMeta = facilities[0].metadata;
-
   return {
     metadata: {
       ...metadata,
@@ -1015,7 +1053,10 @@ export function rebuildScheduleSummaries(
       originalLoanAmount: metadata.originalLoanAmount ?? primaryMeta.originalLoanAmount,
       openingOutstandingPrincipal: metadata.openingOutstandingPrincipal ?? primaryMeta.openingOutstandingPrincipal,
       rescheduledPrincipal:
-        metadata.rescheduledPrincipal ?? metadata.investmentMade ?? consolidatedOpeningPrincipal,
+        metadata.rescheduledPrincipal ??
+        (facilities.length === 1 ? primaryMeta.rescheduledPrincipal : undefined) ??
+        metadata.investmentMade ??
+        consolidatedOpeningPrincipal,
       investmentMade:
         metadata.investmentMade ?? metadata.rescheduledPrincipal ?? consolidatedOpeningPrincipal,
       effectiveDate: metadata.effectiveDate ?? metadata.disbursementDate ?? primaryMeta.effectiveDate,
@@ -1764,19 +1805,24 @@ export async function parseRepaymentSchedulePDF(
     }
   };
 
-  for (let p = 1; p <= pdf.numPages; p++) {
-    const page = await pdf.getPage(p);
-    const tc = await page.getTextContent();
-    const nodes: PdfTextNode[] = tc.items
-      .map(item => {
-        const anyItem = item as { str?: string; transform?: number[] };
-        return {
-          x: anyItem.transform?.[4] ?? 0,
-          y: anyItem.transform?.[5] ?? 0,
-          str: anyItem.str ?? '',
-        };
-      })
-      .filter(n => n.str.trim().length > 0);
+  const pageTextResults = await Promise.all(
+    Array.from({ length: pdf.numPages }, async (_, idx) => {
+      const page = await pdf.getPage(idx + 1);
+      const tc = await page.getTextContent();
+      return tc.items
+        .map(item => {
+          const anyItem = item as { str?: string; transform?: number[] };
+          return {
+            x: anyItem.transform?.[4] ?? 0,
+            y: anyItem.transform?.[5] ?? 0,
+            str: anyItem.str ?? '',
+          };
+        })
+        .filter(n => n.str.trim().length > 0);
+    })
+  );
+
+  for (const nodes of pageTextResults) {
     extractNodesIntoMatrix(nodes);
   }
 
@@ -1969,32 +2015,88 @@ export function parseRepaymentScheduleText(
 
 // ---------------- SERVER-SIDE GEMINI OCR FALLBACK ---------------- //
 
+interface ServerOcrPayload {
+  rows?: {
+    eventType?: string;
+    emiDate: string;
+    instPrincipal: number;
+    instProfit: number;
+    gestationPayment?: number;
+    overdueGestation?: number;
+    overdueProfit?: number;
+    balance?: number;
+    total?: number;
+    isDisbursement?: boolean;
+  }[];
+  investmentMade?: number;
+  interval?: string;
+  numberOfInstallments?: number;
+  gestationPeriod?: string;
+  disbursementDate?: string;
+  firstInstallmentDate?: string;
+  expiryDate?: string;
+  lastInstallmentMinimized?: string;
+  annualProfitRatePct?: number;
+  statedTotalPrincipal?: number;
+  statedTotalProfit?: number;
+  error?: string;
+}
+
+const serverOcrResponseCache = new Map<string, ServerOcrPayload>();
+const serverOcrInFlight = new Map<string, Promise<ServerOcrPayload>>();
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  const CHUNK_SIZE = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += CHUNK_SIZE) {
+    const slice = bytes.subarray(i, Math.min(i + CHUNK_SIZE, bytes.length));
+    parts.push(String.fromCharCode(...slice));
+  }
+  return btoa(parts.join(''));
+}
+
 export async function parseRepaymentScheduleViaServerAI(
   file: File,
   financialYearEnd: string,
   selectedModelYears: number[]
 ): Promise<ParsedRepaymentSchedule> {
-  const buf = await file.arrayBuffer();
-  const bytes = new Uint8Array(buf);
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  const base64Data = btoa(binary);
+  const mimeType = file.type || (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/png');
+  const fileSig = `${file.name}|${file.size}|${file.lastModified}|${mimeType}`;
 
-  const resp = await fetch('/api/repayment-schedule/parse', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      fileName: file.name,
-      mimeType: file.type || (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/png'),
-      base64Data,
-    }),
-  });
-
-  const payload = await resp.json();
-  if (!resp.ok) {
-    throw new Error(payload?.error || `Server extraction returned status ${resp.status}`);
+  let payload: ServerOcrPayload | undefined = serverOcrResponseCache.get(fileSig);
+  if (!payload) {
+    let pending = serverOcrInFlight.get(fileSig);
+    if (!pending) {
+      pending = (async () => {
+        const buf = await file.arrayBuffer();
+        const base64Data = uint8ToBase64(new Uint8Array(buf));
+        const resp = await fetch('/api/repayment-schedule/parse', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fileName: file.name,
+            mimeType,
+            base64Data,
+          }),
+        });
+        const data = (await resp.json().catch(() => ({}))) as ServerOcrPayload;
+        if (!resp.ok) {
+          throw new Error(data?.error || `Server extraction returned status ${resp.status}`);
+        }
+        return data;
+      })().finally(() => {
+        serverOcrInFlight.delete(fileSig);
+      });
+      serverOcrInFlight.set(fileSig, pending);
+    }
+    payload = await pending;
+    if (Array.isArray(payload.rows) && payload.rows.length > 0) {
+      if (serverOcrResponseCache.size >= 16) {
+        const oldestKey = serverOcrResponseCache.keys().next().value;
+        if (oldestKey) serverOcrResponseCache.delete(oldestKey);
+      }
+      serverOcrResponseCache.set(fileSig, payload);
+    }
   }
 
   const rawRows: {

@@ -2599,10 +2599,617 @@ exportsMod.exportCompletePackagePdf(engine.INITIAL_COMPANY_PROFILE, rcInc, rcBs,
 exportsMod.exportPreviousFinancialsPdf(engine.INITIAL_COMPANY_PROFILE, rcPrev, rcNotes, 'reclass_previous.pdf');
 exportsMod.exportProjectedFinancialsPdf(engine.INITIAL_COMPANY_PROFILE, rcProjFmt, 'reclass_projected.pdf');
 
+// ============================================================================
+// 16. PERIOD INTEREST ADJUSTMENT FROM DISBURSEMENT DATE TO REPORTING DATE (PREVIOUS & PROJECTED -> NIL)
+// ============================================================================
+// (A) Previous-year mid-year disbursement (01/07/2024) with capitalized period interest into amortized schedule (1,000,000 -> 1,180,000 -> 0 NIL)
+const histDisbCapSchedText = [
+  'Investment Made\t1000000',
+  'Interest Rate\t12.00%',
+  'Disbursement Date\t01/07/2024',
+  'First Installment Date\t01/07/2026',
+  'Expiry Date\t01/07/2028',
+  'Interval\tAnnually',
+  'Event Type\tEMI Date\tInst. Principal\tInst. Profit\tTotal\tBalance',
+  'Installment\t01/07/2026\t400000\t70800\t470800\t780000',
+  'Installment\t01/07/2027\t400000\t93600\t493600\t380000',
+  'Installment\t01/07/2028\t380000\t45600\t425600\t0',
+].join('\n');
+
+const histDisbCapSched = parserMod.parseRepaymentScheduleText(
+  histDisbCapSchedText,
+  'December 31',
+  [2023, 2024, 2025, 2026, 2027, 2028, 2029, 2030],
+  'Hist_Disb_Capitalized_2024.txt'
+);
+assert.equal(histDisbCapSched.metadata.investmentMade, 1000000, 'Must preserve original Investment Made (1,000,000)');
+assert.equal(histDisbCapSched.metadata.openingOutstandingPrincipal, 1000000, 'Must extract original disbursed balance as openingOutstandingPrincipal');
+assert.equal(histDisbCapSched.metadata.rescheduledPrincipal, 1180000, 'Must detect interest-adjusted amortized schedule total (1,180,000)');
+assert.equal(histDisbCapSched.isValid, true, 'Schedule must parse validly');
+assert.equal(histDisbCapSched.validationWarnings.some(w => /Balance variance/i.test(w)), false, 'Schedule running balances must reconcile with 0 discrepancies');
+
+const histDisbCapRes = engine.implementRepaymentScheduleIntoModel({
+  schedule: histDisbCapSched,
+  historicalYearsStore: Object.fromEntries(engine.INITIAL_HISTORICAL_INPUTS.map(h => [h.year, h])),
+  customProjectedOverrides: {},
+  assumptions: {
+    ...engine.DEFAULT_PROJECTION_ASSUMPTIONS,
+    selectedProjectedYears: [2026, 2027, 2028, 2029, 2030],
+    projectedYearsCount: 5,
+  },
+  financialYearEnd: 'December 31',
+  autoIncludeScheduleYears: true,
+  alignHistoricalScale: true,
+});
+
+const histDisbOrdered = [
+  ...histDisbCapRes.assumptions.selectedHistoricalYears!.map(y => histDisbCapRes.historicalYearsStore[y]),
+  ...histDisbCapRes.assumptions.selectedProjectedYears!.map(y => histDisbCapRes.customProjectedOverrides[y]),
+];
+const hdFa = engine.calculateScheduleOfFixedAssets(histDisbOrdered);
+const hdInc = engine.calculateIncomeStatement(histDisbOrdered, hdFa);
+const hdCf = engine.calculateCashFlowStatement(histDisbOrdered, hdInc, hdFa);
+const hdEq = engine.calculateEquityStatement(histDisbOrdered, hdInc);
+const hdBs = engine.calculateBalanceSheet(histDisbOrdered, hdEq, hdFa, hdCf, undefined, hdInc);
+const hdDscr = engine.calculateDebtServiceCoverage(histDisbOrdered, hdInc, hdBs, hdCf, histDisbCapSched);
+const hdNotes = engine.generateNotesToFinancialStatements(
+  { ...engine.INITIAL_COMPANY_PROFILE, financialYearEnd: 'December 31' },
+  histDisbOrdered.map(y => y.year),
+  hdInc,
+  hdBs,
+  hdCf,
+  hdFa
+);
+const hdPrev = engine.buildPreviousFormatData(histDisbOrdered, hdInc, hdBs, hdCf, hdEq, hdFa, undefined, 'December 31');
+const hdProj = engine.buildProjectedFormatData(histDisbOrdered, hdInc, hdBs, hdCf, hdEq, hdFa, undefined, 'December 31');
+
+// 2024 leap year: 01/07/2024 to 31/12/2024 inclusive = 184 / 366 days * 12% * 1,000,000 = 60,327.87
+const expectedHd2024Int = Math.round(((1000000 * 0.12 * (184 / 366)) + Number.EPSILON) * 100) / 100;
+const expectedHd2025Int = Math.round(((1180000 - 1000000 - expectedHd2024Int) + Number.EPSILON) * 100) / 100;
+const hd2023 = hdBs.find(b => b.year === 2023)!;
+const hd2024 = hdBs.find(b => b.year === 2024)!;
+const hd2025 = hdBs.find(b => b.year === 2025)!;
+const hd2030 = hdBs.find(b => b.year === 2030)!;
+
+assert.equal(hd2023.longTermBorrowings, 0, '2023 (pre-disbursement) BS Long-Term Loan must be 0');
+assert.equal(hdInc.find(i => i.year === 2023)!.financeCost, 0, '2023 (pre-disbursement) Finance Cost must be 0');
+assert(Math.abs(hdInc.find(i => i.year === 2024)!.financeCost - expectedHd2024Int) < 0.05, `2024 Finance Cost must equal period interest ${expectedHd2024Int}, got ${hdInc.find(i => i.year === 2024)!.financeCost}`);
+assert(Math.abs(hd2024.longTermBorrowings - (1000000 + expectedHd2024Int)) < 0.05, `2024 BS LT Loan must equal ${1000000 + expectedHd2024Int}, got ${hd2024.longTermBorrowings}`);
+assert(Math.abs(hdInc.find(i => i.year === 2025)!.financeCost - expectedHd2025Int) < 0.05, `2025 Finance Cost must equal remaining period interest ${expectedHd2025Int}, got ${hdInc.find(i => i.year === 2025)!.financeCost}`);
+assert.equal(hd2025.longTermBorrowings, 1180000, '2025 BS LT Loan must bridge cleanly to 1,180,000 before first 2026 installment');
+assert.equal(hdBs.find(b => b.year === 2026)!.longTermBorrowings, 780000, '2026 BS LT Loan must equal 780,000');
+assert.equal(hdBs.find(b => b.year === 2027)!.longTermBorrowings, 380000, '2027 BS LT Loan must equal 380,000');
+assert.equal(hdBs.find(b => b.year === 2028)!.longTermBorrowings, 0, '2028 terminal repayment year LT Loan must be NIL (0)');
+assert.equal(hd2030.longTermBorrowings, 0, 'Final projected year (2030) BS LT Loan must be NIL (0)');
+assert(hdBs.every(b => Math.abs(b.balanceCheck) < 0.01), 'All BS years in historical disbursement test must balance 0.00');
+assert(hdCf.every(c => c.reconciliationStatus === 'RECONCILED'), 'All CF years in historical disbursement test must reconcile');
+
+// Previous & Projected format sync parity
+assert.equal(hdPrev.find(p => p.year === 2024)!.longTermLoan, hd2024.longTermBorrowings, 'Previous Format 2024 Long Term Loan must sync with adjusted BS');
+assert.equal(hdPrev.find(p => p.year === 2024)!.financialExp, hdInc.find(i => i.year === 2024)!.financeCost, 'Previous Format 2024 Financial Exp must sync with adjusted IS');
+assert.equal(hdPrev.find(p => p.year === 2025)!.longTermLoan, 1180000, 'Previous Format 2025 Long Term Loan must sync to 1,180,000');
+assert.equal(hdProj.find(p => p.year === 2030)!.longTermLoan, 0, 'Projected Format Final Year Long Term Loan must be NIL (0)');
+
+// Loan Integration Report & Chartered Audit cleanly pass all checks
+const hdReport = engine.computeComprehensiveLoanIntegration({
+  allYearsInputs: histDisbOrdered,
+  companyProfile: { ...engine.INITIAL_COMPANY_PROFILE, financialYearEnd: 'December 31' },
+  assumptions: histDisbCapRes.assumptions,
+  parsedSchedule: histDisbCapSched,
+  isScheduleImplemented: true,
+});
+assert.equal(hdReport.failCount, 0, `Loan integration 16-item checklist must have 0 failures, got: ${hdReport.checklist.filter(c => c.severity === 'fail').map(c => c.code + ':' + c.detail).join('; ')}`);
+assert.equal(hdReport.finalZeroBalance.isZeroBalanced, true, 'Final zero-balance validation must pass');
+const hdAudit = auditMod.runComprehensiveCharteredAudit({
+  inputs: histDisbOrdered,
+  incomeStatements: hdInc,
+  balanceSheets: hdBs,
+  cashFlowStatements: hdCf,
+  equityStatements: hdEq,
+  fixedAssetsSchedule: hdFa,
+  debtServiceCoverage: hdDscr,
+  assumptions: histDisbCapRes.assumptions,
+  companyProfile: { ...engine.INITIAL_COMPANY_PROFILE, financialYearEnd: 'December 31' },
+  cellOverrides: {},
+  statementConfig: engine.DEFAULT_STATEMENT_CONFIG_ITEMS,
+  parsedSchedule: histDisbCapSched,
+  isScheduleImplemented: true,
+  loanIntegrationReport: hdReport,
+});
+assert.equal(hdAudit.criticalCount, 0, `CA Audit must have 0 critical findings, got: ${hdAudit.findings.map(f => f.title).join('; ')}`);
+
+// Export checks for Historical Disbursement & Final NIL
+capturedWorkbooks.length = 0;
+exportsMod.clearCapturedDocxExportsForTest();
+exportsMod.exportPreviousFinancialsExcel({ ...engine.INITIAL_COMPANY_PROFILE, financialYearEnd: 'December 31' }, hdPrev, hdNotes, 's16_prev.xlsx');
+exportsMod.exportProjectedFinancialsExcel({ ...engine.INITIAL_COMPANY_PROFILE, financialYearEnd: 'December 31' }, hdProj, 's16_proj.xlsx');
+exportsMod.exportCompletePackageExcel({ ...engine.INITIAL_COMPANY_PROFILE, financialYearEnd: 'December 31' }, hdInc, hdBs, hdCf, hdEq, hdFa, hdNotes, 's16_complete.xlsx', hdDscr, undefined, undefined, undefined, histDisbCapSched, hdReport);
+assert.equal(capturedWorkbooks.length, 3, 'Section 16 must generate all 3 Excel workbooks cleanly');
+for (const { wb } of capturedWorkbooks) validateFormulaCells(wb);
+await exportsMod.exportPreviousFinancialsWord({ ...engine.INITIAL_COMPANY_PROFILE, financialYearEnd: 'December 31' }, hdPrev, hdNotes, 's16_prev.docx');
+await exportsMod.exportProjectedFinancialsWord({ ...engine.INITIAL_COMPANY_PROFILE, financialYearEnd: 'December 31' }, hdProj, 's16_proj.docx');
+await exportsMod.exportCompletePackageWord({ ...engine.INITIAL_COMPANY_PROFILE, financialYearEnd: 'December 31' }, hdInc, hdBs, hdCf, hdEq, hdFa, hdNotes, 's16_complete.docx', hdDscr, undefined, undefined, undefined, histDisbCapSched, hdReport);
+exportsMod.exportPreviousFinancialsPdf({ ...engine.INITIAL_COMPANY_PROFILE, financialYearEnd: 'December 31' }, hdPrev, hdNotes, 's16_prev.pdf');
+exportsMod.exportProjectedFinancialsPdf({ ...engine.INITIAL_COMPANY_PROFILE, financialYearEnd: 'December 31' }, hdProj, 's16_proj.pdf');
+exportsMod.exportCompletePackagePdf({ ...engine.INITIAL_COMPANY_PROFILE, financialYearEnd: 'December 31' }, hdInc, hdBs, hdCf, hdEq, hdFa, hdNotes, 's16_complete.pdf', hdDscr, undefined, undefined, undefined, histDisbCapSched, hdReport);
+
+// (B) June 30 Fiscal Year-End Historical Mid-Year Disbursement (01/10/2023 inside FY 2024, 1st EMI 01/07/2024 inside FY 2025 -> NIL by 2026)
+const juneFySchedText = [
+  'Investment Made\t800000',
+  'Interest Rate\t10.00%',
+  'Disbursement Date\t01/10/2023',
+  'First Installment Date\t01/07/2024',
+  'Expiry Date\t01/07/2025',
+  'Interval\tAnnually',
+  'Event Type\tEMI Date\tInst. Principal\tInst. Profit\tTotal\tBalance',
+  'Installment\t01/07/2024\t400000\t40000\t440000\t400000',
+  'Installment\t01/07/2025\t400000\t40000\t440000\t0',
+].join('\n');
+const juneFySched = parserMod.parseRepaymentScheduleText(
+  juneFySchedText,
+  'June 30',
+  [2023, 2024, 2025, 2026, 2027, 2028],
+  'June30_Hist_Disb.txt'
+);
+const juneRes = engine.implementRepaymentScheduleIntoModel({
+  schedule: juneFySched,
+  historicalYearsStore: Object.fromEntries(engine.INITIAL_HISTORICAL_INPUTS.map(h => [h.year, h])),
+  customProjectedOverrides: {},
+  assumptions: {
+    ...engine.DEFAULT_PROJECTION_ASSUMPTIONS,
+    selectedProjectedYears: [2026, 2027, 2028],
+    projectedYearsCount: 3,
+  },
+  financialYearEnd: 'June 30',
+  autoIncludeScheduleYears: true,
+  alignHistoricalScale: true,
+});
+const juneOrdered = [
+  ...juneRes.assumptions.selectedHistoricalYears!.map(y => juneRes.historicalYearsStore[y]),
+  ...juneRes.assumptions.selectedProjectedYears!.map(y => juneRes.customProjectedOverrides[y]),
+];
+const jFa = engine.calculateScheduleOfFixedAssets(juneOrdered);
+const jInc = engine.calculateIncomeStatement(juneOrdered, jFa);
+const jCf = engine.calculateCashFlowStatement(juneOrdered, jInc, jFa);
+const jEq = engine.calculateEquityStatement(juneOrdered, jInc);
+const jBs = engine.calculateBalanceSheet(juneOrdered, jEq, jFa, jCf, undefined, jInc);
+// FY 2024 under June 30 is 2023-07-01 to 2024-06-30 (366 days). Active 2023-10-01 to 2024-06-30 = 274 days.
+const expectedJune2024Int = Math.round(((800000 * 0.10 * (274 / 366)) + Number.EPSILON) * 100) / 100;
+assert.equal(jBs.find(b => b.year === 2023)!.longTermBorrowings, 0, 'June 30 FY 2023 (pre-disb) LT Loan must be 0');
+assert(Math.abs(jInc.find(i => i.year === 2024)!.financeCost - expectedJune2024Int) < 0.05, `June 30 FY 2024 period Finance Cost must match ${expectedJune2024Int}`);
+assert.equal(jBs.find(b => b.year === 2024)!.longTermBorrowings, 800000, 'June 30 FY 2024 closing LT Loan must equal 800,000');
+assert.equal(jBs.find(b => b.year === 2025)!.longTermBorrowings, 400000, 'June 30 FY 2025 closing LT Loan must equal 400,000');
+assert.equal(jBs.find(b => b.year === 2026)!.longTermBorrowings, 0, 'June 30 FY 2026 closing LT Loan must settle to NIL (0)');
+assert.equal(jBs[jBs.length - 1].longTermBorrowings, 0, 'June 30 final projected year LT Loan must remain NIL (0)');
+assert(jBs.every(b => Math.abs(b.balanceCheck) < 0.01), 'Every June 30 BS year must balance 0.00');
+assert(jCf.every(c => c.reconciliationStatus === 'RECONCILED'), 'Every June 30 CF year must reconcile');
+
+// ============================================================================
+// 17. AI-BASED LOAN ADJUSTMENT ENGINE (PREVIOUS & PROJECTED BS/IS + FINAL NIL)
+// ============================================================================
+const aiReqPayload = engine.buildAILoanAdjustmentRequestPayload({
+  schedule: histDisbCapSched,
+  allYearsInputs: histDisbOrdered,
+  financialYearEnd: 'December 31',
+  assumptions: histDisbCapRes.assumptions,
+});
+assert.equal(aiReqPayload.financialYearEnd, 'December 31', 'AI payload FY end must normalize to December 31');
+assert.equal(aiReqPayload.applicableInterestRatePct, 12, 'AI payload rate must match schedule 12% rate');
+assert.equal(aiReqPayload.modelYears[0].fyStartDateISO, '2023-01-01', 'AI payload must populate exact FY start ISO');
+assert.equal(aiReqPayload.modelYears[0].fyEndDateISO, '2023-12-31', 'AI payload must populate exact FY end ISO');
+
+// Simulated AI calculation plan mirroring exact server JSON schema for 2023..2030
+const aiSimulatedPlan = {
+  generatedAt: '2026-12-01T00:00:00.000Z',
+  modelUsed: 'gemini-4-hydrogen',
+  methodologySummary: 'AI calculated period-adjusted Long-Term Loan balances @ 12% p.a. from 01/07/2024 disbursement date through each December 31 reporting date, settling to NIL in FY 2030.',
+  disbursementDateISO: '2024-07-01',
+  reportingYearEnd: 'December 31',
+  investmentAmount: 1180000,
+  applicableInterestRatePct: 12,
+  isFinalProjectedYearNil: true,
+  years: [
+    {
+      year: 2023,
+      isProjected: false,
+      periodStartISO: '2023-01-01',
+      periodEndISO: '2023-12-31',
+      activeDays: 0,
+      fyTotalDays: 365,
+      applicableInterestRatePct: 12,
+      openingLongTermLoan: 0,
+      disbursementAdjustment: 0,
+      periodInterestAccrued: 0,
+      capitalizedInterestAdjustment: 0,
+      scheduledPrincipalRepayment: 0,
+      closingLongTermLoan: 0,
+      financeCostAdjustment: 0,
+      reasoning: 'Pre-disbursement period before 01/07/2024.',
+    },
+    {
+      year: 2024,
+      isProjected: false,
+      periodStartISO: '2024-07-01',
+      periodEndISO: '2024-12-31',
+      activeDays: 184,
+      fyTotalDays: 366,
+      applicableInterestRatePct: 12,
+      openingLongTermLoan: 0,
+      disbursementAdjustment: 1000000,
+      periodInterestAccrued: expectedHd2024Int,
+      capitalizedInterestAdjustment: expectedHd2024Int,
+      scheduledPrincipalRepayment: 0,
+      closingLongTermLoan: Math.round((1000000 + expectedHd2024Int) * 100) / 100,
+      financeCostAdjustment: expectedHd2024Int,
+      reasoning: '184/366 leap days accrued @ 12% from 2024-07-01 disbursement date.',
+    },
+    {
+      year: 2025,
+      isProjected: false,
+      periodStartISO: '2025-01-01',
+      periodEndISO: '2025-12-31',
+      activeDays: 365,
+      fyTotalDays: 365,
+      applicableInterestRatePct: 12,
+      openingLongTermLoan: Math.round((1000000 + expectedHd2024Int) * 100) / 100,
+      disbursementAdjustment: 0,
+      periodInterestAccrued: expectedHd2025Int,
+      capitalizedInterestAdjustment: expectedHd2025Int,
+      scheduledPrincipalRepayment: 0,
+      closingLongTermLoan: 1180000,
+      financeCostAdjustment: expectedHd2025Int,
+      reasoning: 'Full-year moratorium interest capitalization bridging to 1,180,000 amortized principal.',
+    },
+    {
+      year: 2026,
+      isProjected: true,
+      periodStartISO: '2026-01-01',
+      periodEndISO: '2026-12-31',
+      activeDays: 365,
+      fyTotalDays: 365,
+      applicableInterestRatePct: 12,
+      openingLongTermLoan: 1180000,
+      disbursementAdjustment: 0,
+      periodInterestAccrued: 70800,
+      capitalizedInterestAdjustment: 0,
+      scheduledPrincipalRepayment: 400000,
+      closingLongTermLoan: 780000,
+      financeCostAdjustment: 70800,
+      reasoning: 'Scheduled FY 2026 principal repayment 400,000 & profit 70,800.',
+    },
+    {
+      year: 2027,
+      isProjected: true,
+      periodStartISO: '2027-01-01',
+      periodEndISO: '2027-12-31',
+      activeDays: 365,
+      fyTotalDays: 365,
+      applicableInterestRatePct: 12,
+      openingLongTermLoan: 780000,
+      disbursementAdjustment: 0,
+      periodInterestAccrued: 93600,
+      capitalizedInterestAdjustment: 0,
+      scheduledPrincipalRepayment: 400000,
+      closingLongTermLoan: 380000,
+      financeCostAdjustment: 93600,
+      reasoning: 'Scheduled FY 2027 principal repayment 400,000 & profit 93,600.',
+    },
+    {
+      year: 2028,
+      isProjected: true,
+      periodStartISO: '2028-01-01',
+      periodEndISO: '2028-12-31',
+      activeDays: 366,
+      fyTotalDays: 366,
+      applicableInterestRatePct: 12,
+      openingLongTermLoan: 380000,
+      disbursementAdjustment: 0,
+      periodInterestAccrued: 45600,
+      capitalizedInterestAdjustment: 0,
+      scheduledPrincipalRepayment: 380000,
+      closingLongTermLoan: 0,
+      financeCostAdjustment: 45600,
+      reasoning: 'Final scheduled installment repays remaining 380,000.',
+    },
+    {
+      year: 2029,
+      isProjected: true,
+      periodStartISO: '2029-01-01',
+      periodEndISO: '2029-12-31',
+      activeDays: 365,
+      fyTotalDays: 365,
+      applicableInterestRatePct: 12,
+      openingLongTermLoan: 0,
+      disbursementAdjustment: 0,
+      periodInterestAccrued: 0,
+      capitalizedInterestAdjustment: 0,
+      scheduledPrincipalRepayment: 0,
+      closingLongTermLoan: 0,
+      financeCostAdjustment: 0,
+      reasoning: 'Post-settlement zero balance.',
+    },
+    {
+      year: 2030,
+      isProjected: true,
+      periodStartISO: '2030-01-01',
+      periodEndISO: '2030-12-31',
+      activeDays: 365,
+      fyTotalDays: 365,
+      applicableInterestRatePct: 12,
+      openingLongTermLoan: 0,
+      disbursementAdjustment: 0,
+      periodInterestAccrued: 0,
+      capitalizedInterestAdjustment: 0,
+      scheduledPrincipalRepayment: 0,
+      closingLongTermLoan: 0,
+      financeCostAdjustment: 0,
+      reasoning: 'Final projected year strictly NIL (0).',
+    },
+  ],
+};
+
+const aiAppliedRes = engine.applyAIBasedLoanAdjustmentToModel({
+  aiPlan: aiSimulatedPlan,
+  schedule: histDisbCapSched,
+  historicalYearsStore: Object.fromEntries(engine.INITIAL_HISTORICAL_INPUTS.map(h => [h.year, h])),
+  customProjectedOverrides: {},
+  assumptions: {
+    ...engine.DEFAULT_PROJECTION_ASSUMPTIONS,
+    selectedProjectedYears: [2026, 2027, 2028, 2029, 2030],
+    projectedYearsCount: 5,
+  },
+  financialYearEnd: 'December 31',
+  autoIncludeScheduleYears: true,
+  alignHistoricalScale: true,
+});
+
+const aiOrdered = [
+  ...aiAppliedRes.assumptions.selectedHistoricalYears!.map(y => aiAppliedRes.historicalYearsStore[y]),
+  ...aiAppliedRes.assumptions.selectedProjectedYears!.map(y => aiAppliedRes.customProjectedOverrides[y]),
+];
+const aiFa = engine.calculateScheduleOfFixedAssets(aiOrdered);
+const aiInc = engine.calculateIncomeStatement(aiOrdered, aiFa);
+const aiCf = engine.calculateCashFlowStatement(aiOrdered, aiInc, aiFa);
+const aiEq = engine.calculateEquityStatement(aiOrdered, aiInc);
+const aiBs = engine.calculateBalanceSheet(aiOrdered, aiEq, aiFa, aiCf, undefined, aiInc);
+const aiPrevFmt = engine.buildPreviousFormatData(aiOrdered, aiInc, aiBs, aiCf, aiEq, aiFa, undefined, 'December 31');
+const aiProjFmt = engine.buildProjectedFormatData(aiOrdered, aiInc, aiBs, aiCf, aiEq, aiFa, undefined, 'December 31');
+
+assert.equal(aiBs.find(b => b.year === 2024)!.longTermBorrowings, Math.round((1000000 + expectedHd2024Int) * 100) / 100, 'AI 2024 BS Long-Term Loan must match adjusted balance');
+assert.equal(aiInc.find(i => i.year === 2024)!.financeCost, expectedHd2024Int, 'AI 2024 IS Finance Cost must match adjusted interest');
+assert.equal(aiBs.find(b => b.year === 2025)!.longTermBorrowings, 1180000, 'AI 2025 BS Long-Term Loan must match 1,180,000');
+assert.equal(aiInc.find(i => i.year === 2025)!.financeCost, expectedHd2025Int, 'AI 2025 IS Finance Cost must match 2025 interest');
+assert.equal(aiBs.find(b => b.year === 2026)!.longTermBorrowings, 780000, 'AI 2026 BS Long-Term Loan must match 780,000');
+assert.equal(aiBs.find(b => b.year === 2030)!.longTermBorrowings, 0, 'AI final projected year BS Long-Term Loan must strictly be NIL (0)');
+assert.equal(aiPrevFmt.find(p => p.year === 2024)!.longTermLoan, aiBs.find(b => b.year === 2024)!.longTermBorrowings, 'AI Previous Format 2024 LT Loan must match BS');
+assert.equal(aiPrevFmt.find(p => p.year === 2024)!.financialExp, expectedHd2024Int, 'AI Previous Format 2024 Finance Cost must match IS');
+assert.equal(aiProjFmt.find(p => p.year === 2030)!.longTermLoan, 0, 'AI Projected Format final year LT Loan must be NIL (0)');
+assert(aiBs.every(b => Math.abs(b.balanceCheck) < 0.01), 'Every BS year under AI-Based Loan Adjustment must balance 0.00');
+assert(aiCf.every(c => c.reconciliationStatus === 'RECONCILED'), 'Every CF year under AI-Based Loan Adjustment must reconcile');
+
+const aiReport = engine.computeComprehensiveLoanIntegration({
+  allYearsInputs: aiOrdered,
+  companyProfile: { ...engine.INITIAL_COMPANY_PROFILE, financialYearEnd: 'December 31' },
+  assumptions: aiAppliedRes.assumptions,
+  parsedSchedule: histDisbCapSched,
+  isScheduleImplemented: true,
+});
+assert.equal(aiReport.failCount, 0, `AI Loan integration checklist must pass with 0 fails, got: ${aiReport.checklist.filter(c => c.severity === 'fail').map(c => c.code + ':' + c.detail).join('; ')}`);
+
+// ============================================================================
+// 18. PERFORMANCE OPTIMIZATION PARITY CHECKS (PRECOMPUTED REUSE & ENGINE CONSISTENCY)
+// ============================================================================
+const aiReportPrecomputed = engine.computeComprehensiveLoanIntegration({
+  allYearsInputs: aiOrdered,
+  companyProfile: { ...engine.INITIAL_COMPANY_PROFILE, financialYearEnd: 'December 31' },
+  assumptions: aiAppliedRes.assumptions,
+  parsedSchedule: histDisbCapSched,
+  isScheduleImplemented: true,
+  precomputedStatements: {
+    fixedAssetsSchedule: aiFa,
+    incomeStatements: aiInc,
+    cashFlowStatements: aiCf,
+    equityStatements: aiEq,
+    balanceSheets: aiBs,
+  },
+});
+assert.deepStrictEqual(
+  aiReportPrecomputed,
+  aiReport,
+  'computeComprehensiveLoanIntegration with precomputedStatements must be 100% identical to uncached computation'
+);
+
+// ============================================================================
+// 19. DETERMINISTIC IFRS 9 LOAN ADJUSTMENT & BACKUP AI VALIDATION GUARD
+// ============================================================================
+const detLoanMod = await import('./src/services/deterministicLoanAdjustment');
+
+const detHistInvAmt =
+  aiReqPayload.schedule.rescheduledPrincipal ??
+  aiReqPayload.schedule.investmentMade ??
+  aiReqPayload.schedule.grandTotalPrincipal;
+const detHistPlan = detLoanMod.computeDeterministicLoanAdjustmentYears({
+  financialYearEnd: aiReqPayload.financialYearEnd,
+  applicableInterestRatePct: aiReqPayload.applicableInterestRatePct,
+  investmentAmount: detHistInvAmt,
+  openingOutstandingPrincipal: aiReqPayload.schedule.openingOutstandingPrincipal ?? detHistInvAmt,
+  originalLoanAmount: aiReqPayload.schedule.originalLoanAmount ?? 0,
+  disbursementDateRaw: aiReqPayload.schedule.disbursementDate ?? aiReqPayload.schedule.effectiveDateISO,
+  effectiveDateISO: aiReqPayload.schedule.effectiveDateISO,
+  grandTotalPrincipal: aiReqPayload.schedule.grandTotalPrincipal,
+  grandTotalProfit: aiReqPayload.schedule.grandTotalProfit,
+  annualSummaries: aiReqPayload.schedule.annualSummaries,
+  modelYears: aiReqPayload.modelYears,
+});
+
+assert.equal(detHistPlan.isFinalProjectedYearNil, true, 'Deterministic historical disbursement plan must settle final projected year to NIL');
+assert.equal(detHistPlan.years.find(y => y.year === 2023)!.closingLongTermLoan, 0, 'Pre-disbursement FY 2023 must be 0');
+assert.equal(
+  detHistPlan.years.find(y => y.year === 2024)!.activeDays,
+  184,
+  'FY 2024 active days from 2024-07-01 to 2024-12-31 must equal 184'
+);
+assert.equal(
+  detHistPlan.years.find(y => y.year === 2024)!.fyTotalDays,
+  366,
+  'FY 2024 leap year total days must equal 366'
+);
+assert(
+  Math.abs(detHistPlan.years.find(y => y.year === 2024)!.financeCostAdjustment - expectedHd2024Int) < 0.05,
+  `Deterministic 2024 Finance Cost (${detHistPlan.years.find(y => y.year === 2024)!.financeCostAdjustment}) must match 184/366 day-count (${expectedHd2024Int})`
+);
+assert.equal(
+  detHistPlan.years.find(y => y.year === 2025)!.closingLongTermLoan,
+  1180000,
+  'Deterministic 2025 closing LT loan must bridge cleanly to 1,180,000'
+);
+assert.equal(
+  detHistPlan.years.find(y => y.year === 2026)!.closingLongTermLoan,
+  780000,
+  'Deterministic 2026 closing LT loan must reflect 400,000 scheduled repayment'
+);
+assert.equal(
+  detHistPlan.years.find(y => y.year === 2030)!.closingLongTermLoan,
+  0,
+  'Deterministic final projected FY 2030 LT loan must strictly equal 0 (NIL)'
+);
+
+// Check ABABIL Future Rescheduling Schedule through deterministic engine
+const ababilReqPayload = engine.buildAILoanAdjustmentRequestPayload({
+  schedule: ababilSched,
+  allYearsInputs: ababilOrdered,
+  financialYearEnd: 'December 31',
+  assumptions: ababilResult.assumptions,
+});
+const detAbInvAmt =
+  ababilReqPayload.schedule.rescheduledPrincipal ??
+  ababilReqPayload.schedule.investmentMade ??
+  ababilReqPayload.schedule.grandTotalPrincipal;
+const detAbabilPlan = detLoanMod.computeDeterministicLoanAdjustmentYears({
+  financialYearEnd: ababilReqPayload.financialYearEnd,
+  applicableInterestRatePct: ababilReqPayload.applicableInterestRatePct,
+  investmentAmount: detAbInvAmt,
+  openingOutstandingPrincipal: ababilReqPayload.schedule.openingOutstandingPrincipal ?? detAbInvAmt,
+  originalLoanAmount: ababilReqPayload.schedule.originalLoanAmount ?? 0,
+  disbursementDateRaw: ababilReqPayload.schedule.disbursementDate ?? ababilReqPayload.schedule.effectiveDateISO,
+  effectiveDateISO: ababilReqPayload.schedule.effectiveDateISO,
+  grandTotalPrincipal: ababilReqPayload.schedule.grandTotalPrincipal,
+  grandTotalProfit: ababilReqPayload.schedule.grandTotalProfit,
+  annualSummaries: ababilReqPayload.schedule.annualSummaries,
+  modelYears: ababilReqPayload.modelYears,
+});
+assert.equal(detAbabilPlan.isFinalProjectedYearNil, true, 'Deterministic ABABIL plan must settle final projected year to NIL');
+assert.equal(
+  detAbabilPlan.years[detAbabilPlan.years.length - 1].closingLongTermLoan,
+  0,
+  'Deterministic ABABIL final projected year closing LT loan must equal 0'
+);
+for (let i = 1; i < detAbabilPlan.years.length; i++) {
+  assert(
+    Math.abs(detAbabilPlan.years[i].openingLongTermLoan - detAbabilPlan.years[i - 1].closingLongTermLoan) < 0.02,
+    `Continuous roll-forward violated at FY ${detAbabilPlan.years[i].year}`
+  );
+}
+
+// Strict Backup Validation Guard: must REJECT incomplete or corrupted AI responses
+const incompleteBackup = detLoanMod.reconcileAndValidateAIPlanYears({
+  aiPayload: {
+    methodologySummary: 'Incomplete backup response missing years.',
+    years: detHistPlan.years.slice(0, 3),
+  },
+  deterministicPlan: detHistPlan,
+  modelYears: aiReqPayload.modelYears,
+  annualSummaries: aiReqPayload.schedule.annualSummaries,
+  applicableInterestRatePct: aiReqPayload.applicableInterestRatePct,
+});
+assert.equal(incompleteBackup.valid, false, 'reconcileAndValidateAIPlanYears must REJECT incomplete backup output missing years');
+assert((incompleteBackup.rejectionReason || '').includes('omitted'), 'Rejection reason must report omitted financial years');
+
+const corruptBackup = detLoanMod.reconcileAndValidateAIPlanYears({
+  aiPayload: {
+    methodologySummary: 'Corrupt negative figures from model.',
+    years: detHistPlan.years.map((y, idx) => (idx === 2 ? { ...y, closingLongTermLoan: -500 } : y)),
+  },
+  deterministicPlan: detHistPlan,
+  modelYears: aiReqPayload.modelYears,
+  annualSummaries: aiReqPayload.schedule.annualSummaries,
+  applicableInterestRatePct: aiReqPayload.applicableInterestRatePct,
+});
+assert.equal(corruptBackup.valid, false, 'reconcileAndValidateAIPlanYears must REJECT negative/corrupt numeric fields');
+
+// Valid backup model response with drifted numbers must be anchored deterministically and verified clean
+const driftedBackup = detLoanMod.reconcileAndValidateAIPlanYears({
+  aiPayload: {
+    methodologySummary: 'Backup model verified schedule timeline and day-count proration.',
+    years: detHistPlan.years.map((y, idx) =>
+      idx === 3 ? { ...y, scheduledPrincipalRepayment: 100000, closingLongTermLoan: 1080000 } : y
+    ),
+  },
+  deterministicPlan: detHistPlan,
+  modelYears: aiReqPayload.modelYears,
+  annualSummaries: aiReqPayload.schedule.annualSummaries,
+  applicableInterestRatePct: aiReqPayload.applicableInterestRatePct,
+});
+assert.equal(driftedBackup.valid, true, 'Complete backup output must reconcile cleanly');
+assert(driftedBackup.warnings.length > 0, 'Variance warning must be recorded when AI principal deviated from schedule');
+assert.equal(
+  driftedBackup.years.find(y => y.year === 2026)!.closingLongTermLoan,
+  780000,
+  'Reconciled plan must anchor exact deterministic schedule balance (780,000)'
+);
+assert.equal(
+  driftedBackup.years[driftedBackup.years.length - 1].closingLongTermLoan,
+  0,
+  'Reconciled final projected year must strictly settle to NIL (0)'
+);
+
+const reconciledApplyRes = engine.applyAIBasedLoanAdjustmentToModel({
+  aiPlan: {
+    generatedAt: '2026-12-01T00:00:00.000Z',
+    modelUsed: 'gemini-3.1-flash-lite',
+    fallbackUsed: true,
+    attemptsCount: 3,
+    deterministicVerified: true,
+    validationWarnings: driftedBackup.warnings,
+    methodologySummary: driftedBackup.methodologySummary,
+    disbursementDateISO: detHistPlan.disbursementDateISO,
+    reportingYearEnd: detHistPlan.reportingYearEnd,
+    investmentAmount: detHistPlan.investmentAmount,
+    applicableInterestRatePct: detHistPlan.applicableInterestRatePct,
+    isFinalProjectedYearNil: true,
+    years: driftedBackup.years,
+  },
+  schedule: histDisbCapSched,
+  historicalYearsStore: Object.fromEntries(engine.INITIAL_HISTORICAL_INPUTS.map(h => [h.year, h])),
+  customProjectedOverrides: {},
+  assumptions: {
+    ...engine.DEFAULT_PROJECTION_ASSUMPTIONS,
+    selectedProjectedYears: [2026, 2027, 2028, 2029, 2030],
+    projectedYearsCount: 5,
+  },
+  financialYearEnd: 'December 31',
+  autoIncludeScheduleYears: true,
+  alignHistoricalScale: true,
+});
+const recOrdered = [
+  ...reconciledApplyRes.assumptions.selectedHistoricalYears!.map(y => reconciledApplyRes.historicalYearsStore[y]),
+  ...reconciledApplyRes.assumptions.selectedProjectedYears!.map(y => reconciledApplyRes.customProjectedOverrides[y]),
+];
+const recFa = engine.calculateScheduleOfFixedAssets(recOrdered);
+const recInc = engine.calculateIncomeStatement(recOrdered, recFa);
+const recCf = engine.calculateCashFlowStatement(recOrdered, recInc, recFa);
+const recEq = engine.calculateEquityStatement(recOrdered, recInc);
+const recBs = engine.calculateBalanceSheet(recOrdered, recEq, recFa, recCf, undefined, recInc);
+assert(recBs.every(b => Math.abs(b.balanceCheck) < 0.01), 'Every BS year from reconciled backup model plan must balance 0.00');
+assert(recCf.every(c => c.reconciliationStatus === 'RECONCILED'), 'Every CF year from reconciled backup model plan must reconcile');
+assert.equal(recBs[recBs.length - 1].longTermBorrowings, 0, 'Backup model reconciled final projected BS LT Loan must equal 0 (NIL)');
+
 pdfHookActive = false;
 xlsxCjs.writeFile = origWriteFile;
 
 console.log('ALL VERIFICATION CHECKS PASSED! Workbooks:', capturedWorkbooks.map(c => c.filename), 'Docx:', s12Docx.map(d => `${d.filename}(${d.size}B)`));
+
+
 
 
 
