@@ -89,6 +89,10 @@ interface RepaymentScheduleStudioProps {
   aiLoanAdjustmentError?: string | null;
   onDismissAILoanAdjustmentError?: () => void;
   aiLoanAdjustmentResult?: AILoanAdjustmentResult | null;
+  isAIPeriodAnalysisRunning?: boolean;
+  aiPeriodAnalysisStatus?: string | null;
+  aiPeriodAnalysisError?: string | null;
+  onRetryAIPeriodAnalysis?: () => void;
 }
 
 function fmtAmt(val: number): string {
@@ -132,6 +136,10 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
   aiLoanAdjustmentError = null,
   onDismissAILoanAdjustmentError,
   aiLoanAdjustmentResult = null,
+  isAIPeriodAnalysisRunning = false,
+  aiPeriodAnalysisStatus = null,
+  aiPeriodAnalysisError = null,
+  onRetryAIPeriodAnalysis,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [isParsing, setIsParsing] = useState(false);
@@ -1195,6 +1203,64 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
             </div>
           )}
 
+          {/* AI Period-Wise Repayment Schedule Integration Banner */}
+          {(isAIPeriodAnalysisRunning || parsedSchedule.aiPeriodAnalysis || aiPeriodAnalysisError) && (
+            <div
+              className={`p-3 rounded-xl border text-xs flex flex-wrap items-start justify-between gap-2.5 ${
+                isAIPeriodAnalysisRunning
+                  ? 'bg-indigo-50/85 border-indigo-200 text-indigo-950'
+                  : parsedSchedule.aiPeriodAnalysis && !aiPeriodAnalysisError
+                  ? 'bg-emerald-50/80 border-emerald-200 text-emerald-950'
+                  : 'bg-amber-50/90 border-amber-300 text-amber-950'
+              }`}
+            >
+              <div className="flex items-start gap-2 min-w-0 flex-1">
+                {isAIPeriodAnalysisRunning ? (
+                  <Loader2 className="w-4 h-4 text-indigo-600 animate-spin shrink-0 mt-0.5" />
+                ) : parsedSchedule.aiPeriodAnalysis && !aiPeriodAnalysisError ? (
+                  <Sparkles className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                )}
+                <div className="space-y-0.5">
+                  <div className="font-bold flex flex-wrap items-center gap-1.5">
+                    <span>
+                      {isAIPeriodAnalysisRunning
+                        ? 'AI Period-Wise Schedule Analysis Running'
+                        : parsedSchedule.aiPeriodAnalysis && !aiPeriodAnalysisError
+                        ? 'AI Period-Wise Integration Active (Payment-Date Allocated)'
+                        : 'AI Period-Wise Verification Unavailable (Deterministic Period Bucketing Active)'}
+                    </span>
+                    {parsedSchedule.aiPeriodAnalysis && !isAIPeriodAnalysisRunning && !aiPeriodAnalysisError && (
+                      <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-white border border-emerald-300 text-emerald-800">
+                        {parsedSchedule.aiPeriodAnalysis.modelUsed} · {parsedSchedule.aiPeriodAnalysis.financialYearEnd}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] opacity-90">
+                    {isAIPeriodAnalysisRunning
+                      ? aiPeriodAnalysisStatus ||
+                        `Allocating installments by actual payment date into ${companyProfile.financialYearEnd} periods...`
+                      : parsedSchedule.aiPeriodAnalysis && !aiPeriodAnalysisError
+                      ? `${parsedSchedule.aiPeriodAnalysis.methodologySummary} (Inst. Profit → Financial Expenses · Inst. Principal → Repayment of Borrowings & Financing)`
+                      : aiPeriodAnalysisError ||
+                        'Gemini AI period verification did not complete; exact payment-date totals remain synchronized deterministically.'}
+                  </p>
+                </div>
+              </div>
+              {onRetryAIPeriodAnalysis && !isAIPeriodAnalysisRunning && (
+                <button
+                  type="button"
+                  onClick={onRetryAIPeriodAnalysis}
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 inline-flex items-center gap-1 shrink-0 transition-colors"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  {parsedSchedule.aiPeriodAnalysis && !aiPeriodAnalysisError ? 'Re-Verify AI Periods' : 'Retry AI Period Analysis'}
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Year-Wise Extracted Schedule Summary Table */}
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xs">
             <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -1233,12 +1299,21 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200/80 tabular-nums">
-                  {displayedSummaries.map(row => (
-                    <tr key={row.financialYear} className="hover:bg-slate-50">
+                  {displayedSummaries.map(row => {
+                    const aiPeriodRow = !activeFacility
+                      ? parsedSchedule.aiPeriodAnalysis?.periodAllocations.find(p => p.financialYear === row.financialYear)
+                      : undefined;
+                    return (
+                    <tr key={row.financialYear} title={aiPeriodRow?.reasoning} className="hover:bg-slate-50">
                       <td className="py-2 px-4 font-bold text-slate-900">
                         <div>FY {row.financialYear}</div>
                         {row.periodLabel && (
                           <div className="text-[10px] font-normal text-slate-500">{row.periodLabel}</div>
+                        )}
+                        {aiPeriodRow?.firstPaymentDateISO && aiPeriodRow?.lastPaymentDateISO && (
+                          <div className="text-[9px] font-normal text-emerald-700">
+                            Payments: {aiPeriodRow.firstPaymentDateISO}..{aiPeriodRow.lastPaymentDateISO}
+                          </div>
                         )}
                       </td>
                       <td className="py-2 px-3 text-right text-slate-700">{row.installmentCount}</td>
@@ -1266,7 +1341,8 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
                         )}
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                   <tr className="bg-emerald-50/75 font-bold text-emerald-800 border-t border-emerald-200">
                     <td className="py-2.5 px-4 font-sans">
                       {activeFacility ? `${activeFacility.facilityName.toUpperCase()} TOTAL` : 'TOTAL SCHEDULE AGGREGATE'}

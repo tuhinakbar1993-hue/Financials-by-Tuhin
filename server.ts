@@ -10,6 +10,12 @@ import {
   computeDeterministicLoanAdjustmentYears,
   reconcileAndValidateAIPlanYears,
 } from './src/services/deterministicLoanAdjustment';
+import {
+  CompactScheduleRowInput,
+  computeDeterministicPeriodWiseAllocations,
+  normalizePeriodFyEnd,
+  reconcileAndValidatePeriodWiseAIPlan,
+} from './src/services/aiSchedulePeriodAnalyzer';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -356,6 +362,18 @@ Rules:
 4. Ensure final projected year closingLongTermLoan = 0 (NIL).
 5. Keep methodologySummary concise (<=35 words) and each year's reasoning concise (<=12 words).`;
 
+const PERIOD_ANALYSIS_SYSTEM_INSTRUCTION = `You are a Senior Financial Modeler and Chartered Accountant.
+Analyze the uploaded loan Repayment Schedule installments and allocate each installment strictly by its actual payment date (emiDateISO) into the active Financial Year boundaries.
+Period Boundary Rules:
+1. If financialYearEnd is "June 30": Financial Year Y strictly covers (Y-1)-07-01 through Y-06-30. (e.g., 2025-07-01..2026-06-30 -> FY 2026).
+2. If financialYearEnd is "December 31": Financial Year Y strictly covers Y-01-01 through Y-12-31.
+3. Exclude disbursement rows and exclude pre-effective rows unless includePreEffectiveRows=true.
+4. For each covered Financial Year, return exact cumulative sums:
+   - cumulativeInstPrincipal: cumulative Inst. Principal mapped to Repayment of Borrowings & Financing
+   - cumulativeInstProfit: cumulative Inst. Profit mapped to Financial Expenses
+   - installmentCount: exact count of installments whose payment date falls inside [fyStartDateISO, fyEndDateISO]
+5. Keep methodologySummary concise (<=35 words) and each period reasoning concise (<=15 words).`;
+
 interface InFlightTask<T> {
   promise: Promise<T>;
   listeners: Set<(evt: { phase: string; message: string; model?: string; attempt?: number }) => void>;
@@ -367,8 +385,10 @@ async function startServer() {
   const port = Number(process.env.PORT || 3000);
   const ocrParseCache = new Map<string, CacheEntry<Record<string, unknown>>>();
   const loanAdjustmentCache = new Map<string, CacheEntry<Record<string, unknown>>>();
+  const periodAnalysisCache = new Map<string, CacheEntry<Record<string, unknown>>>();
   const ocrInFlight = new Map<string, InFlightTask<Record<string, unknown>>>();
   const loanAdjInFlight = new Map<string, InFlightTask<Record<string, unknown>>>();
+  const periodAnalysisInFlight = new Map<string, Promise<Record<string, unknown>>>();
 
   app.use(express.json({ limit: '25mb' }));
 
@@ -521,6 +541,226 @@ async function startServer() {
 
       const parsed = await task.promise;
       return res.json(parsed);
+    } catch (err) {
+      if (err instanceof AIExhaustedError) {
+        return res.status(err.status).json({
+          error: err.message,
+          retryable: err.retryable,
+          attemptsCount: err.attemptsCount,
+          modelsTried: err.modelsTried,
+        });
+      }
+      const classified = classifyGeminiError(err);
+      return res.status(classified.status).json({ error: classified.userMessage, retryable: classified.retryable });
+    }
+  });
+
+  // Server-side AI Period-Wise Repayment Schedule Analysis (Payment-Date Bucketing: Inst. Profit -> Financial Expenses, Inst. Principal -> Repayment of Borrowings)
+  app.post('/api/repayment-schedule/analyze-period-wise', async (req, res) => {
+    try {
+      const apiKey = process.env.GEMINI_API_KEY;
+      if (!apiKey) {
+        return res.status(503).json({
+          error:
+            'GEMINI_API_KEY is not configured. Open Settings > Secrets to enable AI-Based Period-Wise Schedule Analysis.',
+          retryable: false,
+        });
+      }
+
+      const body = req.body as Record<string, unknown> | undefined;
+      if (!body || typeof body !== 'object') {
+        return res.status(400).json({
+          error: 'Invalid request body for AI Period-Wise Repayment Schedule Analysis.',
+          retryable: false,
+        });
+      }
+
+      const financialYearEnd = normalizePeriodFyEnd(
+        typeof body.financialYearEnd === 'string' ? body.financialYearEnd : 'December 31'
+      );
+      const includePreEffectiveRows = Boolean(body.includePreEffectiveRows);
+      const sourceFileName =
+        typeof body.sourceFileName === 'string' ? body.sourceFileName.trim().slice(0, 120) : 'Repayment Schedule';
+      const interval = typeof body.interval === 'string' ? body.interval.trim().slice(0, 40) : 'Monthly';
+      const rawRows = Array.isArray(body.rows) ? body.rows : [];
+
+      if (rawRows.length === 0 || rawRows.length > 600) {
+        return res.status(400).json({
+          error: 'Repayment schedule must include between 1 and 600 installment rows for period-wise analysis.',
+          retryable: false,
+        });
+      }
+
+      const r2Local = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+      const sanitizedRows: CompactScheduleRowInput[] = rawRows
+        .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
+        .map((r, idx) => ({
+          installmentNo: Number.isFinite(Number(r.installmentNo)) ? Math.trunc(Number(r.installmentNo)) : idx,
+          emiDateRaw: typeof r.emiDateRaw === 'string' ? r.emiDateRaw.trim().slice(0, 30) : undefined,
+          emiDateISO: typeof r.emiDateISO === 'string' ? r.emiDateISO.trim().slice(0, 20) : '',
+          instPrincipal: Math.max(0, r2Local(Number(r.instPrincipal) || 0)),
+          instProfit: Math.max(0, r2Local(Number(r.instProfit) || 0)),
+          balance: Math.max(0, r2Local(Number(r.balance) || 0)),
+          isDisbursement: Boolean(r.isDisbursement),
+          isPreEffectiveDate: Boolean(r.isPreEffectiveDate),
+          facilityId: typeof r.facilityId === 'string' ? r.facilityId.trim().slice(0, 40) : undefined,
+          facilityName: typeof r.facilityName === 'string' ? r.facilityName.trim().slice(0, 80) : undefined,
+        }))
+        .filter(r => /^\d{4}-\d{2}-\d{2}$/.test(r.emiDateISO));
+
+      const activeRepaymentCount = sanitizedRows.filter(
+        r => !r.isDisbursement && (includePreEffectiveRows || !r.isPreEffectiveDate)
+      ).length;
+
+      if (activeRepaymentCount === 0) {
+        return res.status(400).json({
+          error: 'No valid payment-dated repayment installment rows remain after applying schedule effective-date filters.',
+          retryable: false,
+        });
+      }
+
+      const deterministic = computeDeterministicPeriodWiseAllocations({
+        rows: sanitizedRows,
+        financialYearEnd,
+        includePreEffectiveRows,
+      });
+
+      const cacheKey = hashPayload(deterministic.rowsSignature);
+      const cached = getCachedEntry(periodAnalysisCache, cacheKey);
+      if (cached) {
+        return res.json({
+          ...cached,
+          analyzedAt: new Date().toISOString(),
+        });
+      }
+
+      let pending = periodAnalysisInFlight.get(cacheKey);
+      if (!pending) {
+        pending = (async (): Promise<Record<string, unknown>> => {
+          const ai = getGeminiClient(apiKey);
+          const compactInput = JSON.stringify({
+            sourceFileName,
+            interval,
+            financialYearEnd,
+            includePreEffectiveRows,
+            mappingRules: {
+              instProfit: 'Financial Expenses',
+              instPrincipal: 'Repayment of Borrowings & Financing',
+            },
+            installmentCols: ['no', 'dateISO', 'instPrincipal', 'instProfit', 'disb', 'preEff', 'fac'],
+            installments: sanitizedRows.map(r => [
+              r.installmentNo,
+              r.emiDateISO,
+              r.instPrincipal,
+              r.instProfit,
+              r.isDisbursement ? 1 : 0,
+              r.isPreEffectiveDate ? 1 : 0,
+              r.facilityName || r.facilityId || 'Primary',
+            ]),
+            targetPeriodWindows: deterministic.periodAllocations.map(p => ({
+              financialYear: p.financialYear,
+              fyStartDateISO: p.fyStartDateISO,
+              fyEndDateISO: p.fyEndDateISO,
+            })),
+          });
+
+          const responseSchema = {
+            type: Type.OBJECT,
+            properties: {
+              methodologySummary: { type: Type.STRING },
+              periodAllocations: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    financialYear: { type: Type.INTEGER },
+                    installmentCount: { type: Type.INTEGER },
+                    cumulativeInstPrincipal: { type: Type.NUMBER },
+                    cumulativeInstProfit: { type: Type.NUMBER },
+                    reasoning: { type: Type.STRING },
+                  },
+                  required: [
+                    'financialYear',
+                    'installmentCount',
+                    'cumulativeInstPrincipal',
+                    'cumulativeInstProfit',
+                    'reasoning',
+                  ],
+                },
+              },
+            },
+            required: ['methodologySummary', 'periodAllocations'],
+          };
+
+          const resilient = await executeResilientGeminiTask({
+            models: AI_FALLBACK_CHAIN,
+            maxRetriesPerModel: 2,
+            invoke: async (model, stripThinking) => {
+              const config: Record<string, unknown> = {
+                systemInstruction: PERIOD_ANALYSIS_SYSTEM_INSTRUCTION,
+                responseMimeType: 'application/json',
+                responseSchema,
+              };
+              if (!stripThinking) {
+                config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+              }
+
+              const targetYearsList = deterministic.periodAllocations.map(p => p.financialYear).join(', ');
+              const response = await withTimeout(
+                ai.models.generateContent({
+                  model,
+                  contents: `Analyze all installments strictly by actual payment date (dateISO) under "${financialYearEnd}" year-end boundaries and return periodAllocations for every covered FY [${targetYearsList}]. Map cumulative Inst. Profit -> Financial Expenses and cumulative Inst. Principal -> Repayment of Borrowings & Financing.\nINPUT:\n${compactInput}`,
+                  config,
+                }),
+                LOAN_ATTEMPT_TIMEOUT_MS,
+                model
+              );
+
+              const rawText = (response.text ?? '{}').trim();
+              const aiPayload = JSON.parse(rawText) as {
+                methodologySummary?: unknown;
+                periodAllocations?: unknown;
+              };
+
+              const reconciled = reconcileAndValidatePeriodWiseAIPlan({
+                aiPayload,
+                deterministic,
+              });
+              if (!reconciled.valid) {
+                throw new Error(`Incomplete or invalid AI period analysis from ${model}: ${reconciled.rejectionReason}`);
+              }
+              return reconciled;
+            },
+          });
+
+          const reconciled = resilient.value;
+          const payload: Record<string, unknown> = {
+            analyzedAt: new Date().toISOString(),
+            modelUsed: resilient.modelUsed,
+            fallbackUsed: resilient.fallbackUsed,
+            attemptsCount: resilient.attemptsCount,
+            financialYearEnd: deterministic.financialYearEnd,
+            rowsSignature: deterministic.rowsSignature,
+            methodologySummary: reconciled.methodologySummary,
+            boundaryVerified: true,
+            preEffectiveExcludedCount: deterministic.preEffectiveExcludedCount,
+            grandTotalPrincipal: reconciled.grandTotalPrincipal,
+            grandTotalProfit: reconciled.grandTotalProfit,
+            periodAllocations: reconciled.periodAllocations,
+            ...(reconciled.warnings.length > 0 ? { validationWarnings: reconciled.warnings } : {}),
+          };
+
+          setCachedEntry(periodAnalysisCache, cacheKey, payload);
+          return payload;
+        })().finally(() => {
+          periodAnalysisInFlight.delete(cacheKey);
+        });
+
+        periodAnalysisInFlight.set(cacheKey, pending);
+      }
+
+      const result = await pending;
+      return res.json(result);
     } catch (err) {
       if (err instanceof AIExhaustedError) {
         return res.status(err.status).json({

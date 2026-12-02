@@ -2470,6 +2470,19 @@ function buildAnnualScheduleSummaryWorksheet(
       nCell(schedule.closingBalance ?? 0),
     ]);
   }
+  if (schedule.aiPeriodAnalysis) {
+    rows.push([
+      `AI Period-Wise Mapping (${schedule.aiPeriodAnalysis.modelUsed} · ${schedule.aiPeriodAnalysis.financialYearEnd}):`,
+      'Inst. Principal → Repayment of Borrowings & Financing',
+      '',
+      'Inst. Profit → Financial Expenses',
+      '',
+      '',
+      '',
+      '',
+      '',
+    ]);
+  }
   const sheetData = createTableDataForStatement(
     'Annualized Repayment Schedule Summary',
     company,
@@ -2544,6 +2557,14 @@ function buildLoanIntegrationAuditWorksheet(
     ['Effective Date (Raw / ISO)', recon.effectiveDateISO || recon.effectiveDateRaw || 'Not Specified', 'Effective Financial Year', recon.effectiveFinancialYear ?? 'N/A'],
     ['Applicable Interest Rate (% p.a.)', recon.applicableInterestRatePct !== undefined ? `${recon.applicableInterestRatePct.toFixed(2)}% (${recon.interestRateSource || 'schedule'})` : 'Default', 'Pre-Effective Split Days / Accrued Int.', recon.isMidYearEffective ? `${recon.preEffectiveDays ?? 0}d / ${fmtExportNum(recon.preReschedulingAccruedInterest ?? 0)}` : 'Full FY Boundary'],
     ['Multi-Facility Count', report.facilityCount, 'Pre-Effective Rows Excluded', excludedCount],
+    ...(schedule?.aiPeriodAnalysis
+      ? [[
+          'AI Period-Wise Mapping Status',
+          `Verified (${schedule.aiPeriodAnalysis.modelUsed} · ${schedule.aiPeriodAnalysis.financialYearEnd})`,
+          'Statement Mapping',
+          'Inst. Profit → Financial Expenses | Inst. Principal → Borrowings Repayment',
+        ]]
+      : []),
     [],
     ['2. RESCHEDULING DATE BALANCE RECONCILIATION'],
     ['Pre-Rescheduling FY End Balance', nCell(recon.calculatedOutstandingPrincipal), 'Schedule Rescheduled Principal', nCell(recon.scheduleRescheduledPrincipal)],
@@ -2631,6 +2652,14 @@ function buildLoanIntegrationDocxElements(
         ['Pre-Rescheduling Calculated Principal', recon.calculatedOutstandingPrincipal, 'Schedule Rescheduled Principal', recon.scheduleRescheduledPrincipal],
         ['Principal Discrepancy (Sched - Calc)', recon.difference, 'Verified Opening Principal', recon.verifiedRescheduledPrincipal],
         ['Final Year Actual Closing Loan', zeroVal.actualFinalProjectedClosingLoan, 'Zero-Balance Achieved', zeroVal.isZeroBalanced ? 'YES (0.00)' : `NO (${fmtExportNum(zeroVal.actualFinalProjectedClosingLoan)})`],
+        ...(schedule?.aiPeriodAnalysis
+          ? [[
+              'AI Period-Wise Integration',
+              `Verified (${schedule.aiPeriodAnalysis.modelUsed} · ${schedule.aiPeriodAnalysis.financialYearEnd})`,
+              'Statement Mapping',
+              'Inst. Profit → Financial Expenses | Inst. Principal → Borrowings Repayment',
+            ]]
+          : []),
       ],
       { theme: 'previous_grid', font: 'Helvetica', fontSizePt: 7.5, totalWidthTwips: usableW, boldColIndices: [0, 2] }
     )
@@ -2707,6 +2736,14 @@ function renderLoanIntegrationPdfPages(
       ['Calculated Pre-Rescheduling Balance', fmtExportNum(recon.calculatedOutstandingPrincipal), 'Schedule Rescheduled Principal', fmtExportNum(recon.scheduleRescheduledPrincipal)],
       ['Difference (Schedule - Calculated)', fmtExportNum(recon.difference), 'Verified Opening Principal', fmtExportNum(recon.verifiedRescheduledPrincipal)],
       ['Final Year Closing Balance', fmtExportNum(zeroVal.actualFinalProjectedClosingLoan), 'Zero-Balance Validation', zeroVal.isZeroBalanced ? 'YES (0.00)' : `Variance (${zeroVal.firstDiscrepancyYear ?? 'Terminal'})`],
+      ...(schedule?.aiPeriodAnalysis
+        ? [[
+            'AI Period-Wise Integration',
+            `Verified (${schedule.aiPeriodAnalysis.modelUsed} · ${schedule.aiPeriodAnalysis.financialYearEnd})`,
+            'Statement Mapping',
+            'Inst. Profit → Financial Expenses | Inst. Principal → Borrowings Repayment',
+          ]]
+        : []),
     ],
     startY: 26,
     theme: 'grid',
@@ -2940,6 +2977,22 @@ export async function exportRepaymentScheduleWord(
               doubleBottomLabels: new Set(['Total :']),
             }
           ),
+          ...(schedule.aiPeriodAnalysis
+            ? [
+                new Paragraph({
+                  spacing: { before: 60, after: 80 },
+                  children: [
+                    new TextRun({
+                      text: `AI Period-Wise Verification (${schedule.aiPeriodAnalysis.modelUsed} · ${schedule.aiPeriodAnalysis.financialYearEnd}): Inst. Profit mapped cumulatively to Financial Expenses and Inst. Principal mapped cumulatively to Repayment of Borrowings & Financing strictly by actual payment date.`,
+                      font: 'Helvetica',
+                      size: 15,
+                      italics: true,
+                      color: '047857',
+                    }),
+                  ],
+                }),
+              ]
+            : []),
           ...(activeDscr.length > 0
             ? [
                 new Paragraph({ children: [new PageBreak()] }),
@@ -3084,9 +3137,14 @@ export function exportRepaymentSchedulePdf(
   if (endSchedY < 194) {
     doc.setFontSize(7.5);
     doc.setTextColor(71, 85, 105);
+    const aiNoteSuffix = schedule.aiPeriodAnalysis
+      ? ` | AI Period-Wise Verified (${schedule.aiPeriodAnalysis.modelUsed} · ${schedule.aiPeriodAnalysis.financialYearEnd}): Inst. Profit → Financial Expenses, Inst. Principal → Borrowings Repayment`
+      : '';
     doc.text(
-      schedule.metadata.preparedByNote ||
-        `Data Source: ${schedule.metadata.sourceFileName} (${schedule.metadata.parserMethod})`,
+      `${
+        schedule.metadata.preparedByNote ||
+        `Data Source: ${schedule.metadata.sourceFileName} (${schedule.metadata.parserMethod})`
+      }${aiNoteSuffix}`,
       14,
       endSchedY
     );
@@ -3199,7 +3257,7 @@ export function exportCompletePackageExcel(
   }
 
   if (loanReport) {
-    XLSX.utils.book_append_sheet(wb, buildLoanIntegrationAuditWorksheet(company, loanReport), '9. Loan Roll-Forward & Audit');
+    XLSX.utils.book_append_sheet(wb, buildLoanIntegrationAuditWorksheet(company, loanReport, parsedSchedule), '9. Loan Roll-Forward & Audit');
   }
 
   writeWorkbookStyled(wb, filename);
@@ -7138,7 +7196,7 @@ export function exportProjectedFinancialsExcel(
     XLSX.utils.book_append_sheet(wb, buildDebtServiceCoverageWorksheet(company, activeDscr), dscrTab);
   }
   if (loanReport) {
-    XLSX.utils.book_append_sheet(wb, buildLoanIntegrationAuditWorksheet(company, loanReport), 'Loan Roll-Forward & Audit');
+    XLSX.utils.book_append_sheet(wb, buildLoanIntegrationAuditWorksheet(company, loanReport, parsedSchedule), 'Loan Roll-Forward & Audit');
   }
 
   writeWorkbookStyled(wb, resolvedFilename);

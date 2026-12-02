@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import {
+  AIPeriodWiseScheduleAnalysis,
   AnnualRepaymentSummary,
   FinancialYearEndOption,
   LoanFacilitySchedule,
@@ -10,6 +11,10 @@ import {
   RepaymentScheduleMetadata,
   RepaymentScheduleMissingField,
 } from '../types/financial';
+import {
+  buildScheduleRowsSignature,
+  normalizePeriodFyEnd,
+} from './aiSchedulePeriodAnalyzer';
 
 export function normalizeRepaymentInterval(raw?: string): string | undefined {
   const s = (raw || '').trim().toLowerCase();
@@ -274,6 +279,7 @@ export interface RebuildScheduleOptions {
   recalculateRunningBalances?: boolean;
   recalculateRowTotals?: boolean;
   includePreEffectiveRows?: boolean;
+  existingAiPeriodAnalysis?: AIPeriodWiseScheduleAnalysis;
 }
 
 function isoDayDiff(startISO: string, endISO: string): number {
@@ -1116,6 +1122,14 @@ export function rebuildScheduleSummaries(
     outOfHorizonProfit: r2(outHorizonSummaries.reduce((s, a) => s + a.totalProfit, 0)),
   };
 
+  const currentRowsSignature = buildScheduleRowsSignature(allNormalizedRows, normalizedFyEnd, includePreEffective);
+  const preservedAiPeriodAnalysis =
+    options?.existingAiPeriodAnalysis &&
+    options.existingAiPeriodAnalysis.financialYearEnd === normalizedFyEnd &&
+    options.existingAiPeriodAnalysis.rowsSignature === currentRowsSignature
+      ? options.existingAiPeriodAnalysis
+      : undefined;
+
   return {
     metadata: {
       ...metadata,
@@ -1160,6 +1174,7 @@ export function rebuildScheduleSummaries(
     preEffectiveDateRowsCount,
     includePreEffectiveRows: includePreEffective,
     missingOrAmbiguousFields: consolidatedMissing,
+    ...(preservedAiPeriodAnalysis ? { aiPeriodAnalysis: preservedAiPeriodAnalysis } : {}),
   };
 }
 
@@ -2771,3 +2786,125 @@ export function getAttachedReferenceRepaymentSchedule(
     selectedModelYears
   );
 }
+
+// ---------------- AI-BASED PERIOD-WISE REPAYMENT SCHEDULE ANALYSIS CLIENT ---------------- //
+
+const aiPeriodAnalysisCache = new Map<string, AIPeriodWiseScheduleAnalysis>();
+const aiPeriodAnalysisInFlight = new Map<string, Promise<AIPeriodWiseScheduleAnalysis>>();
+
+export async function analyzeRepaymentSchedulePeriodWiseViaAI(
+  schedule: ParsedRepaymentSchedule,
+  financialYearEnd: string,
+  options?: { signal?: AbortSignal }
+): Promise<AIPeriodWiseScheduleAnalysis> {
+  const fyEnd = normalizePeriodFyEnd(financialYearEnd);
+  const includePre = Boolean(schedule.includePreEffectiveRows);
+  const sig = buildScheduleRowsSignature(schedule.rows, fyEnd, includePre);
+
+  const cached = aiPeriodAnalysisCache.get(sig);
+  if (cached) {
+    return cached;
+  }
+
+  let pending = aiPeriodAnalysisInFlight.get(sig);
+  if (!pending) {
+    pending = (async () => {
+      const resp = await fetch('/api/repayment-schedule/analyze-period-wise', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          financialYearEnd: fyEnd,
+          includePreEffectiveRows: includePre,
+          effectiveDateISO: schedule.metadata.effectiveDateISO,
+          sourceFileName: schedule.metadata.sourceFileName,
+          interval: schedule.metadata.interval,
+          rows: schedule.rows.map(r => ({
+            installmentNo: r.installmentNo,
+            emiDateRaw: r.emiDateRaw,
+            emiDateISO: r.emiDateISO,
+            instPrincipal: r.instPrincipal,
+            instProfit: r.instProfit,
+            balance: r.balance,
+            isDisbursement: Boolean(r.isDisbursement),
+            isPreEffectiveDate: Boolean(r.isPreEffectiveDate),
+            facilityId: r.facilityId,
+            facilityName: r.facilityName,
+          })),
+        }),
+        signal: options?.signal,
+      });
+
+      const data = (await resp.json().catch(() => ({}))) as AIPeriodWiseScheduleAnalysis & {
+        error?: string;
+        retryable?: boolean;
+      };
+      if (!resp.ok || !Array.isArray(data.periodAllocations)) {
+        const err = new Error(
+          data?.error || `AI Period-Wise Schedule Analysis returned HTTP ${resp.status}.`
+        ) as Error & { status?: number; retryable?: boolean };
+        err.status = resp.status;
+        err.retryable = Boolean(data?.retryable);
+        throw err;
+      }
+
+      if (aiPeriodAnalysisCache.size >= 24) {
+        const oldestKey = aiPeriodAnalysisCache.keys().next().value;
+        if (oldestKey) aiPeriodAnalysisCache.delete(oldestKey);
+      }
+      aiPeriodAnalysisCache.set(sig, data);
+      return data;
+    })().finally(() => {
+      aiPeriodAnalysisInFlight.delete(sig);
+    });
+
+    aiPeriodAnalysisInFlight.set(sig, pending);
+  }
+
+  return await pending;
+}
+
+export function applyAIPeriodAnalysisToSchedule(
+  schedule: ParsedRepaymentSchedule,
+  analysis: AIPeriodWiseScheduleAnalysis
+): ParsedRepaymentSchedule {
+  const scheduleFyEnd = normalizeScheduleFyEnd(schedule.financialYearEnd || analysis.financialYearEnd);
+  if (analysis.financialYearEnd !== scheduleFyEnd) {
+    return schedule;
+  }
+  const currentSig = buildScheduleRowsSignature(
+    schedule.rows,
+    scheduleFyEnd,
+    Boolean(schedule.includePreEffectiveRows)
+  );
+  if (analysis.rowsSignature !== currentSig) {
+    return schedule;
+  }
+
+  const byFy = new Map(analysis.periodAllocations.map(p => [p.financialYear, p]));
+  const updatedAnnualSummaries = schedule.annualSummaries.map(s => {
+    const aiYr = byFy.get(s.financialYear);
+    if (!aiYr) return s;
+    const totalPrincipal = r2(aiYr.cumulativeInstPrincipal);
+    const totalProfit = r2(aiYr.cumulativeInstProfit);
+    const extraFees = r2((s.totalGestationPayment ?? 0) + (s.totalOverdueGestation ?? 0) + (s.totalOverdueProfit ?? 0));
+    return {
+      ...s,
+      fyStartDateISO: aiYr.fyStartDateISO,
+      fyEndDateISO: aiYr.fyEndDateISO,
+      periodLabel: aiYr.periodLabel,
+      installmentCount: aiYr.installmentCount,
+      totalPrincipal,
+      totalProfit,
+      totalDebtService: r2(totalPrincipal + totalProfit + extraFees),
+    };
+  });
+
+  return {
+    ...schedule,
+    annualSummaries: updatedAnnualSummaries,
+    grandTotalPrincipal: analysis.grandTotalPrincipal,
+    grandTotalProfit: analysis.grandTotalProfit,
+    aiPeriodAnalysis: analysis,
+  };
+}
+

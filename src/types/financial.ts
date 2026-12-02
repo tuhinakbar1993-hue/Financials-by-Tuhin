@@ -712,6 +712,37 @@ export interface ParsedRepaymentSchedule {
   preEffectiveDateRowsCount?: number;
   includePreEffectiveRows?: boolean;
   missingOrAmbiguousFields?: RepaymentScheduleMissingField[];
+  aiPeriodAnalysis?: AIPeriodWiseScheduleAnalysis;
+}
+
+export interface AIPeriodWiseAllocationYear {
+  financialYear: number;
+  fyStartDateISO: string;
+  fyEndDateISO: string;
+  periodLabel: string;
+  installmentCount: number;
+  firstPaymentDateISO?: string;
+  lastPaymentDateISO?: string;
+  cumulativeInstPrincipal: number; // Mapped to Repayment of Borrowings & Financing
+  cumulativeInstProfit: number; // Mapped to Financial Expenses
+  closingBalance: number;
+  reasoning?: string;
+}
+
+export interface AIPeriodWiseScheduleAnalysis {
+  analyzedAt: string;
+  modelUsed: string;
+  fallbackUsed?: boolean;
+  attemptsCount?: number;
+  financialYearEnd: FinancialYearEndOption;
+  rowsSignature: string;
+  methodologySummary: string;
+  boundaryVerified: boolean;
+  preEffectiveExcludedCount: number;
+  grandTotalPrincipal: number;
+  grandTotalProfit: number;
+  periodAllocations: AIPeriodWiseAllocationYear[];
+  validationWarnings?: string[];
 }
 
 // ---------------- COMPREHENSIVE DATE-WISE LOAN RECOGNITION, ROLL-FORWARD & AUDIT TYPES ---------------- //

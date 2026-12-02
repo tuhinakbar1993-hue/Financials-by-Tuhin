@@ -109,6 +109,10 @@ interface FinancialDataEntryProps {
   aiLoanAdjustmentError?: string | null;
   onDismissAILoanAdjustmentError?: () => void;
   aiLoanAdjustmentResult?: AILoanAdjustmentResult | null;
+  isAIPeriodAnalysisRunning?: boolean;
+  aiPeriodAnalysisStatus?: string | null;
+  aiPeriodAnalysisError?: string | null;
+  onRetryAIPeriodAnalysis?: () => void;
 }
 
 export const FinancialDataEntry: React.FC<FinancialDataEntryProps> = ({
@@ -160,6 +164,10 @@ export const FinancialDataEntry: React.FC<FinancialDataEntryProps> = ({
   aiLoanAdjustmentError = null,
   onDismissAILoanAdjustmentError,
   aiLoanAdjustmentResult = null,
+  isAIPeriodAnalysisRunning = false,
+  aiPeriodAnalysisStatus = null,
+  aiPeriodAnalysisError = null,
+  onRetryAIPeriodAnalysis,
 }) => {
   const [viewMode, setViewMode] = useState<'grid' | 'single'>('grid');
   const [selectedYear, setSelectedYear] = useState<number>(yearsData[0]?.year || 2023);
@@ -610,6 +618,10 @@ export const FinancialDataEntry: React.FC<FinancialDataEntryProps> = ({
           aiLoanAdjustmentError={aiLoanAdjustmentError}
           onDismissAILoanAdjustmentError={onDismissAILoanAdjustmentError}
           aiLoanAdjustmentResult={aiLoanAdjustmentResult}
+          isAIPeriodAnalysisRunning={isAIPeriodAnalysisRunning}
+          aiPeriodAnalysisStatus={aiPeriodAnalysisStatus}
+          aiPeriodAnalysisError={aiPeriodAnalysisError}
+          onRetryAIPeriodAnalysis={onRetryAIPeriodAnalysis}
         />
       )}
 
@@ -1131,7 +1143,9 @@ export const FinancialDataEntry: React.FC<FinancialDataEntryProps> = ({
                                   }}
                                   title={
                                     isCellScheduleLocked
-                                      ? `Strictly locked from Repayment Schedule (${driver.field === 'repaymentOfBorrowings' ? 'Exact Annual Inst. Principal' : 'Exact Annual Inst. Profit'})`
+                                      ? parsedSchedule?.aiPeriodAnalysis?.boundaryVerified
+                                        ? `AI Period-Wise Mapped (${companyProfile.financialYearEnd}): ${driver.field === 'repaymentOfBorrowings' ? 'Cumulative Inst. Principal → Repayment of Borrowings & Financing' : 'Cumulative Inst. Profit → Financial Expenses'}`
+                                        : `Strictly locked from Repayment Schedule (${driver.field === 'repaymentOfBorrowings' ? 'Exact Annual Inst. Principal' : 'Exact Annual Inst. Profit'})`
                                       : undefined
                                   }
                                   className={`w-full text-right px-2.5 py-1.5 rounded-lg text-xs font-mono font-bold transition-all tabular-nums ${
@@ -1148,7 +1162,7 @@ export const FinancialDataEntry: React.FC<FinancialDataEntryProps> = ({
                                 />
                                 {isCellScheduleLocked && (
                                   <span className="absolute -top-2 right-1.5 text-[8px] font-bold bg-emerald-700 text-white px-1.5 py-0.2 rounded shadow-xs pointer-events-none flex items-center gap-0.5 z-10">
-                                    <Lock className="w-2 h-2" /> Schedule
+                                    <Lock className="w-2 h-2" /> {parsedSchedule?.aiPeriodAnalysis?.boundaryVerified ? 'AI Schedule' : 'Schedule'}
                                   </span>
                                 )}
                                 {!isCellScheduleLocked && isBaseYear && (

@@ -60,6 +60,8 @@ import {
 import {
   rebuildScheduleSummaries,
   applyScheduleMetadataCorrections,
+  analyzeRepaymentSchedulePeriodWiseViaAI,
+  applyAIPeriodAnalysisToSchedule,
 } from './services/repaymentScheduleParser';
 import { computeDeterministicLoanAdjustmentYears } from './services/deterministicLoanAdjustment';
 import {
@@ -168,6 +170,15 @@ export default function App() {
   const [aiLoanAdjustmentError, setAiLoanAdjustmentError] = useState<string | null>(null);
   const aiLoanAdjustmentActiveRef = useRef<boolean>(false);
   const scheduleVersionRef = useRef<number>(0);
+
+  const [isAIPeriodAnalysisRunning, setIsAIPeriodAnalysisRunning] = useState<boolean>(false);
+  const [aiPeriodAnalysisStatus, setAiPeriodAnalysisStatus] = useState<string | null>(null);
+  const [aiPeriodAnalysisError, setAiPeriodAnalysisError] = useState<string | null>(null);
+  const activeFyEndRef = useRef<FinancialYearEndOption>(normalizeFinancialYearEnd(companyProfile.financialYearEnd));
+  const periodAnalysisAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => {
+    activeFyEndRef.current = normalizeFinancialYearEnd(companyProfile.financialYearEnd);
+  }, [companyProfile.financialYearEnd]);
 
   // Chartered Accountancy Audit & Instant Rectification State
   const [rectificationSnapshot, setRectificationSnapshot] = useState<InstantRectificationSnapshot | null>(null);
@@ -461,17 +472,22 @@ export default function App() {
       companyProfile.financialYearEnd,
       modelYears,
       undefined,
-      { includePreEffectiveRows: Boolean(parsedSchedule.includePreEffectiveRows) }
+      {
+        includePreEffectiveRows: Boolean(parsedSchedule.includePreEffectiveRows),
+        existingAiPeriodAnalysis: parsedSchedule.aiPeriodAnalysis,
+      }
     );
     const prevKey = JSON.stringify({
       sums: parsedSchedule.annualSummaries,
       warns: parsedSchedule.validationWarnings,
       preCnt: parsedSchedule.preEffectiveDateRowsCount,
+      aiSig: parsedSchedule.aiPeriodAnalysis?.rowsSignature,
     });
     const nextKey = JSON.stringify({
       sums: rebuilt.annualSummaries,
       warns: rebuilt.validationWarnings,
       preCnt: rebuilt.preEffectiveDateRowsCount,
+      aiSig: rebuilt.aiPeriodAnalysis?.rowsSignature,
     });
     if (prevKey !== nextKey) {
       lastScheduleSyncRef.current = { schedule: rebuilt, key: syncKey };
@@ -539,10 +555,84 @@ export default function App() {
     });
   }, []);
 
+  const runAutoAIPeriodAnalysis = useCallback(
+    async (
+      targetSchedule: ParsedRepaymentSchedule,
+      targetFyEnd: FinancialYearEndOption,
+      versionAtStart: number
+    ) => {
+      if (!targetSchedule.isValid || !targetSchedule.rows.some(r => !r.isDisbursement)) {
+        return;
+      }
+      if (periodAnalysisAbortRef.current) {
+        periodAnalysisAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      periodAnalysisAbortRef.current = controller;
+
+      setIsAIPeriodAnalysisRunning(true);
+      setAiPeriodAnalysisError(null);
+      setAiPeriodAnalysisStatus(
+        `Analyzing ${targetSchedule.rows.filter(r => !r.isDisbursement).length} installment payment dates against ${targetFyEnd} reporting periods via Gemini AI...`
+      );
+
+      try {
+        const analysis = await analyzeRepaymentSchedulePeriodWiseViaAI(
+          targetSchedule,
+          targetFyEnd,
+          { signal: controller.signal }
+        );
+
+        if (
+          scheduleVersionRef.current !== versionAtStart ||
+          activeFyEndRef.current !== targetFyEnd
+        ) {
+          return;
+        }
+
+        const enriched = applyAIPeriodAnalysisToSchedule(targetSchedule, analysis);
+        lastScheduleSyncRef.current = {
+          schedule: enriched,
+          key: `${targetFyEnd}|${modelYearsKey}|${Boolean(enriched.includePreEffectiveRows)}`,
+        };
+        setParsedSchedule(enriched);
+        setAiPeriodAnalysisError(null);
+        setAiPeriodAnalysisStatus(
+          `AI Period-Wise Integration verified (${analysis.modelUsed} · ${targetFyEnd}): Inst. Profit mapped to Financial Expenses and Inst. Principal mapped to Repayment of Borrowings & Financing across ${analysis.periodAllocations.length} period(s).`
+        );
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') {
+          return;
+        }
+        if (
+          scheduleVersionRef.current !== versionAtStart ||
+          activeFyEndRef.current !== targetFyEnd
+        ) {
+          return;
+        }
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'AI Period-Wise Repayment Schedule analysis could not be completed.';
+        setAiPeriodAnalysisError(msg);
+        setAiPeriodAnalysisStatus(null);
+      } finally {
+        if (periodAnalysisAbortRef.current === controller) {
+          periodAnalysisAbortRef.current = null;
+          setIsAIPeriodAnalysisRunning(false);
+        }
+      }
+    },
+    [modelYearsKey]
+  );
+
   // Switch Financial Year-End ('June 30' | 'December 31') and re-sync implemented schedule & AI Loan Adjustment
   const syncRepaymentScheduleForFyEnd = useCallback(
     (nextFyEnd: FinancialYearEndOption) => {
+      activeFyEndRef.current = nextFyEnd;
       if (!parsedSchedule || !parsedSchedule.isValid) return;
+      scheduleVersionRef.current += 1;
+      const versionAtSwitch = scheduleVersionRef.current;
       const modelYears = allYearsInputs.map(y => y.year);
       const rebuilt = rebuildScheduleSummaries(
         parsedSchedule.rows,
@@ -557,6 +647,7 @@ export default function App() {
         key: `${nextFyEnd}|${modelYearsKey}|${Boolean(rebuilt.includePreEffectiveRows)}`,
       };
       setParsedSchedule(rebuilt);
+      void runAutoAIPeriodAnalysis(rebuilt, nextFyEnd, versionAtSwitch);
 
       if (isScheduleImplemented && rebuilt.isValid) {
         const cleanHist = unlockYearDataRecord(historicalYearsStore, { clearDerivedScheduleHints: true });
@@ -678,6 +769,7 @@ export default function App() {
       lastImplementationResult,
       unlockYearDataRecord,
       clearCellOverridesForYears,
+      runAutoAIPeriodAnalysis,
     ]
   );
 
@@ -685,6 +777,7 @@ export default function App() {
     (nextFyEnd: FinancialYearEndOption) => {
       const normalized = normalizeFinancialYearEnd(nextFyEnd);
       if (normalizeFinancialYearEnd(companyProfile.financialYearEnd) === normalized) return;
+      activeFyEndRef.current = normalized;
       setCompanyProfile(prev => ({ ...prev, financialYearEnd: normalized }));
       syncRepaymentScheduleForFyEnd(normalized);
     },
@@ -695,6 +788,7 @@ export default function App() {
     (updatedProfile: CompanyProfile) => {
       const normalizedFy = normalizeFinancialYearEnd(updatedProfile.financialYearEnd);
       const fyChanged = normalizeFinancialYearEnd(companyProfile.financialYearEnd) !== normalizedFy;
+      activeFyEndRef.current = normalizedFy;
       setCompanyProfile({ ...updatedProfile, financialYearEnd: normalizedFy });
       if (fyChanged) {
         syncRepaymentScheduleForFyEnd(normalizedFy);
@@ -1384,8 +1478,13 @@ export default function App() {
   const handleSetParsedSchedule = useCallback(
     (nextSchedule: ParsedRepaymentSchedule | null, options?: { preserveOverrides?: boolean }) => {
       scheduleVersionRef.current += 1;
+      const versionAtSet = scheduleVersionRef.current;
 
       if (!nextSchedule) {
+        if (periodAnalysisAbortRef.current) {
+          periodAnalysisAbortRef.current.abort();
+          periodAnalysisAbortRef.current = null;
+        }
         setParsedSchedule(null);
         setLoanVerificationOverrides({});
         if (scheduleSnapshot) {
@@ -1409,6 +1508,9 @@ export default function App() {
         setAiLoanAdjustmentStatus(null);
         setAiLoanAdjustmentSuccess(null);
         setAiLoanAdjustmentError(null);
+        setIsAIPeriodAnalysisRunning(false);
+        setAiPeriodAnalysisStatus(null);
+        setAiPeriodAnalysisError(null);
         return;
       }
 
@@ -1426,6 +1528,8 @@ export default function App() {
         setLoanVerificationOverrides({});
       }
 
+      const currentFyEnd = normalizeFinancialYearEnd(companyProfile.financialYearEnd);
+      activeFyEndRef.current = currentFyEnd;
       setParsedSchedule(nextSchedule);
       setAiLoanAdjustmentResult(null);
       setAiLoanAdjustmentStatus(null);
@@ -1438,15 +1542,26 @@ export default function App() {
         { verificationOverrides: effectiveOverrides },
         true
       );
+
+      void runAutoAIPeriodAnalysis(nextSchedule, currentFyEnd, versionAtSet);
     },
     [
       scheduleSnapshot,
       scheduleImplOptions,
       loanVerificationOverrides,
+      companyProfile.financialYearEnd,
       applyRepaymentScheduleToModel,
       unlockYearDataRecord,
+      runAutoAIPeriodAnalysis,
     ]
   );
+
+  const handleRetryAIPeriodAnalysis = useCallback(() => {
+    if (!parsedSchedule || !parsedSchedule.isValid) return;
+    const currentFyEnd = normalizeFinancialYearEnd(companyProfile.financialYearEnd);
+    activeFyEndRef.current = currentFyEnd;
+    void runAutoAIPeriodAnalysis(parsedSchedule, currentFyEnd, scheduleVersionRef.current);
+  }, [parsedSchedule, companyProfile.financialYearEnd, runAutoAIPeriodAnalysis]);
 
   // Handler: Implement Uploaded Repayment Schedule & Optimize Financial Statements
   const handleImplementRepaymentSchedule = (options: {
@@ -1930,14 +2045,21 @@ export default function App() {
         nextOverrides.includePreEffectiveRows !== undefined &&
         nextOverrides.includePreEffectiveRows !== Boolean(parsedSchedule.includePreEffectiveRows)
       ) {
+        scheduleVersionRef.current += 1;
+        const versionAtToggle = scheduleVersionRef.current;
+        const currentFyEnd = normalizeFinancialYearEnd(companyProfile.financialYearEnd);
+        activeFyEndRef.current = currentFyEnd;
         const modelYears = allYearsInputs.map(y => y.year);
         const rebuilt = applyScheduleMetadataCorrections(
           parsedSchedule,
           nextOverrides,
-          companyProfile.financialYearEnd,
+          currentFyEnd,
           modelYears
         );
         setParsedSchedule(rebuilt);
+        if (rebuilt.isValid) {
+          void runAutoAIPeriodAnalysis(rebuilt, currentFyEnd, versionAtToggle);
+        }
         if (isScheduleImplemented && rebuilt.isValid) {
           const res = implementRepaymentScheduleIntoModel({
             schedule: rebuilt,
@@ -1948,7 +2070,7 @@ export default function App() {
             alignHistoricalScale: scheduleImplOptions.alignHistoricalScale,
             alignCustomHistoricalToSchedule: scheduleImplOptions.alignCustomHistoricalToSchedule,
             verificationOverrides: nextOverrides,
-            financialYearEnd: companyProfile.financialYearEnd,
+            financialYearEnd: currentFyEnd,
           });
           setHistoricalYearsStore(res.historicalYearsStore);
           setCustomProjectedOverrides(res.customProjectedOverrides);
@@ -1970,11 +2092,14 @@ export default function App() {
       isScheduleImplemented,
       scheduleImplOptions,
       unlockYearDataRecord,
+      runAutoAIPeriodAnalysis,
     ]
   );
 
   const handleApplyScheduleMetadataCorrections = useCallback(
     (corrections: LoanUserVerificationOverrides) => {
+      scheduleVersionRef.current += 1;
+      const versionAtCorrection = scheduleVersionRef.current;
       const nextOverrides: LoanUserVerificationOverrides = {
         ...loanVerificationOverrides,
         ...corrections,
@@ -1985,11 +2110,13 @@ export default function App() {
       setAiLoanAdjustmentSuccess(null);
       setAiLoanAdjustmentError(null);
       if (!parsedSchedule) return;
+      const currentFyEnd = normalizeFinancialYearEnd(companyProfile.financialYearEnd);
+      activeFyEndRef.current = currentFyEnd;
       const modelYears = allYearsInputs.map(y => y.year);
       const updatedSchedule = applyScheduleMetadataCorrections(
         parsedSchedule,
         nextOverrides,
-        companyProfile.financialYearEnd,
+        currentFyEnd,
         modelYears
       );
       setParsedSchedule(updatedSchedule);
@@ -2000,6 +2127,7 @@ export default function App() {
           { verificationOverrides: nextOverrides },
           false
         );
+        void runAutoAIPeriodAnalysis(updatedSchedule, currentFyEnd, versionAtCorrection);
       }
     },
     [
@@ -2009,6 +2137,7 @@ export default function App() {
       companyProfile.financialYearEnd,
       scheduleImplOptions,
       applyRepaymentScheduleToModel,
+      runAutoAIPeriodAnalysis,
     ]
   );
 
@@ -2016,6 +2145,10 @@ export default function App() {
   const handleRevertScheduleSnapshot = () => {
     if (!scheduleSnapshot) return;
     scheduleVersionRef.current += 1;
+    if (periodAnalysisAbortRef.current) {
+      periodAnalysisAbortRef.current.abort();
+      periodAnalysisAbortRef.current = null;
+    }
     setHistoricalYearsStore(scheduleSnapshot.historicalYearsStore);
     setCustomProjectedOverrides(scheduleSnapshot.customProjectedOverrides);
     setAssumptions(scheduleSnapshot.assumptions);
@@ -2033,6 +2166,9 @@ export default function App() {
     setAiLoanAdjustmentStatus(null);
     setAiLoanAdjustmentSuccess(null);
     setAiLoanAdjustmentError(null);
+    setIsAIPeriodAnalysisRunning(false);
+    setAiPeriodAnalysisStatus(null);
+    setAiPeriodAnalysisError(null);
   };
 
   // Handler: Explicitly Unlock Schedule Protection for a Single Financial Year
@@ -2366,6 +2502,10 @@ export default function App() {
   // Handler: New Case Reset (clears all case-specific inputs, schedule, overrides, and generated projections while preserving templates & configurations)
   const handleConfirmNewCase = () => {
     scheduleVersionRef.current += 1;
+    if (periodAnalysisAbortRef.current) {
+      periodAnalysisAbortRef.current.abort();
+      periodAnalysisAbortRef.current = null;
+    }
     const cleanHistYears = [
       ...(DEFAULT_PROJECTION_ASSUMPTIONS.selectedHistoricalYears || INITIAL_HISTORICAL_INPUTS.map(h => h.year)),
     ].sort((a, b) => a - b);
@@ -2390,6 +2530,9 @@ export default function App() {
     setAiLoanAdjustmentStatus(null);
     setAiLoanAdjustmentSuccess(null);
     setAiLoanAdjustmentError(null);
+    setIsAIPeriodAnalysisRunning(false);
+    setAiPeriodAnalysisStatus(null);
+    setAiPeriodAnalysisError(null);
     setScheduleImplOptions({
       autoIncludeScheduleYears: true,
       alignHistoricalScale: true,
@@ -2695,6 +2838,10 @@ export default function App() {
               aiLoanAdjustmentError={aiLoanAdjustmentError}
               onDismissAILoanAdjustmentError={() => setAiLoanAdjustmentError(null)}
               aiLoanAdjustmentResult={aiLoanAdjustmentResult}
+              isAIPeriodAnalysisRunning={isAIPeriodAnalysisRunning}
+              aiPeriodAnalysisStatus={aiPeriodAnalysisStatus}
+              aiPeriodAnalysisError={aiPeriodAnalysisError}
+              onRetryAIPeriodAnalysis={handleRetryAIPeriodAnalysis}
             />
           )}
 

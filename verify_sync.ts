@@ -3770,7 +3770,298 @@ exportsMod.exportRepaymentSchedulePdf(swJuneProfile, swJuneSched, swJuneDscr, 's
 assert(nodeFs.existsSync('s22_june_sched.pdf'), 'Expected June 30 schedule PDF export');
 try { nodeFs.unlinkSync('s22_june_sched.pdf'); } catch {}
 
+// ---------------- SECTION 23: AI-BASED FINANCIAL PERIOD-WISE INTEGRATION OF REPAYMENT SCHEDULE ---------------- //
+console.log('Running Section 23: AI-Based Financial Period-Wise Integration of Repayment Schedule...');
+const periodAnalyzerMod = await import('./src/services/aiSchedulePeriodAnalyzer');
+
+const s23BoundaryCsv = [
+  'Rescheduled Principal,1200000,Effective Date,01/01/2026,Interval,Quarterly,Annual Profit Rate,12%',
+  'Event Type,EMI Date,Inst. Principal,Inst. Profit,Balance,Total',
+  'Disbursement,01/01/2026,0,0,1200000,0',
+  'Repayment 1,30/06/2026,200000,72000,1000000,272000',
+  'Repayment 2,01/07/2026,250000,60000,750000,310000',
+  'Repayment 3,31/12/2026,350000,45000,400000,395000',
+  'Repayment 4,01/01/2027,400000,24000,0,424000',
+].join('\n');
+
+// A. Exact payment-date period bucketing under June 30 vs December 31
+const s23JuneSched = parserMod.parseRepaymentScheduleText(
+  s23BoundaryCsv,
+  'June 30',
+  [2023, 2024, 2025, 2026, 2027],
+  'S23_PeriodBoundary.csv'
+);
+const s23DetJune = periodAnalyzerMod.computeDeterministicPeriodWiseAllocations({
+  rows: s23JuneSched.rows,
+  financialYearEnd: 'June 30',
+  includePreEffectiveRows: false,
+});
+assert.equal(s23DetJune.periodAllocations.length, 2, 'June 30 allocates 30/06/2026 to FY2026 and 01/07+31/12/2026+01/01/2027 to FY2027');
+assert.deepEqual(
+  s23DetJune.periodAllocations[0],
+  {
+    financialYear: 2026,
+    fyStartDateISO: '2025-07-01',
+    fyEndDateISO: '2026-06-30',
+    periodLabel: '01.07.2025 – 30.06.2026',
+    installmentCount: 1,
+    firstPaymentDateISO: '2026-06-30',
+    lastPaymentDateISO: '2026-06-30',
+    cumulativeInstPrincipal: 200000,
+    cumulativeInstProfit: 72000,
+    closingBalance: 1000000,
+  },
+  'June 30 FY2026 includes strictly 30/06/2026 payment'
+);
+assert.equal(s23DetJune.periodAllocations[1].financialYear, 2027, 'June 30 next period is FY2027');
+assert.equal(s23DetJune.periodAllocations[1].cumulativeInstPrincipal, 1000000, 'June 30 FY2027 cumulative Inst. Principal = 250k + 350k + 400k');
+assert.equal(s23DetJune.periodAllocations[1].cumulativeInstProfit, 129000, 'June 30 FY2027 cumulative Inst. Profit = 60k + 45k + 24k');
+assert.equal(s23DetJune.periodAllocations[1].firstPaymentDateISO, '2026-07-01', 'June 30 FY2027 starts 2026-07-01');
+assert.equal(s23DetJune.periodAllocations[1].lastPaymentDateISO, '2027-01-01', 'June 30 FY2027 ends 2027-01-01');
+
+// B. AI Reconciliation Acceptance, Rounding Drift Harmonization & Strict Rejection
+const s23AcceptedAI = periodAnalyzerMod.reconcileAndValidatePeriodWiseAIPlan({
+  aiPayload: {
+    methodologySummary: 'Allocated installments by payment date into June 30 FY boundaries.',
+    periodAllocations: [
+      { financialYear: 2026, installmentCount: 1, cumulativeInstPrincipal: 200000, cumulativeInstProfit: 72000, reasoning: '2026-06-30 inside FY2026' },
+      { financialYear: 2027, installmentCount: 3, cumulativeInstPrincipal: 1000000, cumulativeInstProfit: 129000, reasoning: '01/07/26..01/01/27 inside FY2027' },
+    ],
+  },
+  deterministic: s23DetJune,
+});
+assert.equal(s23AcceptedAI.valid, true, 'Exact AI period allocation must validate cleanly');
+assert.equal(s23AcceptedAI.warnings.length, 0, 'Exact match produces zero warnings');
+
+const s23DriftAI = periodAnalyzerMod.reconcileAndValidatePeriodWiseAIPlan({
+  aiPayload: {
+    methodologySummary: 'Minor rounding drift check.',
+    periodAllocations: [
+      { financialYear: 2026, installmentCount: 1, cumulativeInstPrincipal: 200050, cumulativeInstProfit: 72000, reasoning: 'drifted' },
+      { financialYear: 2027, installmentCount: 3, cumulativeInstPrincipal: 1000000, cumulativeInstProfit: 129000, reasoning: 'exact' },
+    ],
+  },
+  deterministic: s23DetJune,
+});
+assert.equal(s23DriftAI.valid, true, 'Drift reconciles cleanly back to exact sum');
+assert.equal(s23DriftAI.periodAllocations[0].cumulativeInstPrincipal, 200000, 'Harmonizes drifted AI principal to exact schedule sum');
+assert(s23DriftAI.warnings.length > 0, 'Emits harmonization warning when AI drifts');
+
+const s23RejectedMissing = periodAnalyzerMod.reconcileAndValidatePeriodWiseAIPlan({
+  aiPayload: {
+    methodologySummary: 'Missing FY 2027.',
+    periodAllocations: [
+      { financialYear: 2026, installmentCount: 1, cumulativeInstPrincipal: 200000, cumulativeInstProfit: 72000, reasoning: 'only 2026' },
+    ],
+  },
+  deterministic: s23DetJune,
+});
+assert.equal(s23RejectedMissing.valid, false, 'Must reject AI payload missing any required FY');
+
+const s23RejectedNeg = periodAnalyzerMod.reconcileAndValidatePeriodWiseAIPlan({
+  aiPayload: {
+    methodologySummary: 'Corrupt negative amount.',
+    periodAllocations: [
+      { financialYear: 2026, installmentCount: 1, cumulativeInstPrincipal: -100, cumulativeInstProfit: 72000, reasoning: 'bad' },
+      { financialYear: 2027, installmentCount: 3, cumulativeInstPrincipal: 1000000, cumulativeInstProfit: 129000, reasoning: 'ok' },
+    ],
+  },
+  deterministic: s23DetJune,
+});
+assert.equal(s23RejectedNeg.valid, false, 'Must reject negative cumulative totals from AI');
+
+// C. Attach AI Period Analysis to ParsedRepaymentSchedule & Verify Model/Statement Population
+const s23JuneAnalysisObj = {
+  analyzedAt: new Date().toISOString(),
+  modelUsed: 'gemini-4-hydrogen',
+  financialYearEnd: 'June 30' as const,
+  rowsSignature: s23DetJune.rowsSignature,
+  methodologySummary: s23AcceptedAI.methodologySummary,
+  boundaryVerified: true,
+  preEffectiveExcludedCount: 0,
+  grandTotalPrincipal: s23DetJune.grandTotalPrincipal,
+  grandTotalProfit: s23DetJune.grandTotalProfit,
+  periodAllocations: s23AcceptedAI.periodAllocations,
+};
+const s23JuneEnriched = parserMod.applyAIPeriodAnalysisToSchedule(s23JuneSched, s23JuneAnalysisObj);
+assert(s23JuneEnriched.aiPeriodAnalysis?.boundaryVerified, 'AI period analysis attached cleanly onto June 30 schedule');
+
+// Preserve valid AI analysis across model horizon change, drop when FY end switches to Dec 31
+const s23HorizonExpanded = parserMod.rebuildScheduleSummaries(
+  s23JuneEnriched.rows,
+  s23JuneEnriched.metadata,
+  'June 30',
+  [2023, 2024, 2025, 2026, 2027, 2028],
+  undefined,
+  { existingAiPeriodAnalysis: s23JuneEnriched.aiPeriodAnalysis }
+);
+assert(s23HorizonExpanded.aiPeriodAnalysis, 'Matching AI period analysis is preserved when model horizon updates');
+
+const s23DecSwitched = parserMod.rebuildScheduleSummaries(
+  s23JuneEnriched.rows,
+  s23JuneEnriched.metadata,
+  'December 31',
+  [2023, 2024, 2025, 2026, 2027],
+  undefined,
+  { existingAiPeriodAnalysis: s23JuneEnriched.aiPeriodAnalysis }
+);
+assert.equal(s23DecSwitched.aiPeriodAnalysis, undefined, 'Stale June 30 AI period analysis is stripped when switching to December 31');
+
+// Switch to Dec 31 and verify re-computed AI Period Analysis allocates 30/06 + 01/07 + 31/12/2026 into FY 2026
+const s23DetDec = periodAnalyzerMod.computeDeterministicPeriodWiseAllocations({
+  rows: s23DecSwitched.rows,
+  financialYearEnd: 'December 31',
+  includePreEffectiveRows: false,
+});
+assert.equal(s23DetDec.periodAllocations[0].financialYear, 2026, 'Dec 31 starts FY2026');
+assert.equal(s23DetDec.periodAllocations[0].cumulativeInstPrincipal, 800000, 'Dec 31 FY2026 Inst. Principal = 200k + 250k + 350k');
+assert.equal(s23DetDec.periodAllocations[0].cumulativeInstProfit, 177000, 'Dec 31 FY2026 Inst. Profit = 72k + 60k + 45k');
+assert.equal(s23DetDec.periodAllocations[1].financialYear, 2027, 'Dec 31 FY2027 gets 01/01/2027');
+assert.equal(s23DetDec.periodAllocations[1].cumulativeInstPrincipal, 400000, 'Dec 31 FY2027 Inst. Principal = 400k');
+assert.equal(s23DetDec.periodAllocations[1].cumulativeInstProfit, 24000, 'Dec 31 FY2027 Inst. Profit = 24k');
+
+const s23DecEnriched = parserMod.applyAIPeriodAnalysisToSchedule(s23DecSwitched, {
+  analyzedAt: new Date().toISOString(),
+  modelUsed: 'gemini-4-hydrogen',
+  financialYearEnd: 'December 31',
+  rowsSignature: s23DetDec.rowsSignature,
+  methodologySummary: 'Allocated installments into calendar year boundaries.',
+  boundaryVerified: true,
+  preEffectiveExcludedCount: 0,
+  grandTotalPrincipal: s23DetDec.grandTotalPrincipal,
+  grandTotalProfit: s23DetDec.grandTotalProfit,
+  periodAllocations: s23DetDec.periodAllocations,
+});
+// Stale June analysis rejected on Dec schedule
+assert.equal(
+  parserMod.applyAIPeriodAnalysisToSchedule(s23DecSwitched, s23JuneAnalysisObj).aiPeriodAnalysis,
+  undefined,
+  'Mismatched FY-end AI analysis must never attach to Dec 31 schedule'
+);
+
+// End-to-end model & statement propagation under both June 30 and December 31
+const s23HistStore = Object.fromEntries(engine.INITIAL_HISTORICAL_INPUTS.map(i => [i.year, { ...i }]));
+const s23Assump: typeof engine.DEFAULT_PROJECTION_ASSUMPTIONS = {
+  ...engine.DEFAULT_PROJECTION_ASSUMPTIONS,
+  selectedHistoricalYears: [2023, 2024, 2025],
+  selectedProjectedYears: [2026, 2027],
+  projectedYearsCount: 2,
+  loanInterestRatePct: 12.0,
+};
+
+const s23JuneModel = engine.implementRepaymentScheduleIntoModel({
+  schedule: s23JuneEnriched,
+  historicalYearsStore: s23HistStore,
+  customProjectedOverrides: {},
+  assumptions: s23Assump,
+  financialYearEnd: 'June 30',
+});
+assert(
+  (s23JuneModel.customProjectedOverrides[2026].preEffectiveFinanceCost ?? 0) > 0,
+  'June 30 mid-year 01/01/2026 effective date accrues pre-effective interest for 01/07/2025..01/01/2026'
+);
+assert.equal(
+  Math.round(
+    ((s23JuneModel.customProjectedOverrides[2026].financeCost ?? 0) -
+      (s23JuneModel.customProjectedOverrides[2026].preEffectiveFinanceCost ?? 0)) *
+      100
+  ) / 100,
+  72000,
+  'June 30 FY2026 post-effective Financial Expenses portion = cumulative Inst. Profit (72,000)'
+);
+assert.equal(s23JuneModel.customProjectedOverrides[2026].repaymentOfBorrowings, 200000, 'June 30 FY2026 Repayment of Borrowings = cumulative Inst. Principal (200,000)');
+assert.equal(s23JuneModel.customProjectedOverrides[2027].financeCost, 129000, 'June 30 FY2027 Financial Expenses = cumulative Inst. Profit (129,000)');
+assert.equal(s23JuneModel.customProjectedOverrides[2027].repaymentOfBorrowings, 1000000, 'June 30 FY2027 Repayment of Borrowings = cumulative Inst. Principal (1,000,000)');
+
+const s23JuneInputs = [
+  ...s23JuneModel.assumptions.selectedHistoricalYears!.map(y => s23JuneModel.historicalYearsStore[y]),
+  ...s23JuneModel.assumptions.selectedProjectedYears!.map(y => s23JuneModel.customProjectedOverrides[y]),
+];
+const s23JFa = engine.calculateScheduleOfFixedAssets(s23JuneInputs);
+const s23JInc = engine.calculateIncomeStatement(s23JuneInputs, s23JFa);
+const s23JCf = engine.calculateCashFlowStatement(s23JuneInputs, s23JInc, s23JFa);
+const s23JEq = engine.calculateEquityStatement(s23JuneInputs, s23JInc);
+const s23JBs = engine.calculateBalanceSheet(s23JuneInputs, s23JEq, s23JFa, s23JCf, undefined, s23JInc);
+const s23JPrevFmt = engine.buildPreviousFormatData(s23JuneInputs, s23JInc, s23JBs, s23JCf, s23JEq, s23JFa, undefined, 'June 30');
+const s23JProjFmt = engine.buildProjectedFormatData(s23JuneInputs, s23JInc, s23JBs, s23JCf, s23JEq, s23JFa, undefined, 'June 30');
+assert.equal(
+  s23JInc.find(y => y.year === 2026)!.financeCost,
+  s23JuneModel.customProjectedOverrides[2026].financeCost,
+  'Income Statement FY2026 Finance Cost synced to June 30 schedule allocation'
+);
+assert.equal(
+  s23JCf.find(y => y.year === 2026)!.repaymentOfBorrowings,
+  200000,
+  'Cash Flow FY2026 Repayment of Borrowings synced to June 30 Inst. Principal (200,000)'
+);
+assert.equal(
+  s23JProjFmt.find(y => y.year === 2026)!.financialExpenses,
+  s23JuneModel.customProjectedOverrides[2026].financeCost,
+  'Projected format FY2026 Financial Expenses synced to AI period profit'
+);
+assert.equal(s23JProjFmt.find(y => y.year === 2026)!.cfRedeemLongTermDebt, -200000, 'Projected format FY2026 Redeem Long-Term Debt synced to AI period principal (-200,000)');
+assert.equal(s23JProjFmt.find(y => y.year === 2026)!.note7LoanRepaid, 200000, 'Projected format FY2026 Note 7 Loan Repaid synced to AI period principal');
+assert.equal(s23JProjFmt.find(y => y.year === 2027)!.financialExpenses, 129000, 'Projected format FY2027 Financial Expenses synced to AI period profit');
+assert.equal(s23JProjFmt.find(y => y.year === 2027)!.cfRedeemLongTermDebt, -1000000, 'Projected format FY2027 Redeem Long-Term Debt synced to AI period principal (-1,000,000)');
+assert.equal(s23JProjFmt.find(y => y.year === 2027)!.note7LoanRepaid, 1000000, 'Projected format FY2027 Note 7 Loan Repaid synced to AI period principal');
+assert.equal(s23JPrevFmt.length, 3, 'Previous format covers 3 historical years [2023, 2024, 2025]');
+
+// Boundary-start June 30 effective date (01/07/2025 -> zero mid-year pre-effective split, exact 72,000)
+const s23ExactJuneBoundarySched = parserMod.parseRepaymentScheduleText(
+  s23BoundaryCsv.replace('Effective Date,01/01/2026', 'Effective Date,01/07/2025').replace('Disbursement,01/01/2026', 'Disbursement,01/07/2025'),
+  'June 30',
+  [2023, 2024, 2025, 2026, 2027],
+  'S23_ExactJuneStart.csv'
+);
+const s23ExactJuneModel = engine.implementRepaymentScheduleIntoModel({
+  schedule: s23ExactJuneBoundarySched,
+  historicalYearsStore: s23HistStore,
+  customProjectedOverrides: {},
+  assumptions: s23Assump,
+  financialYearEnd: 'June 30',
+});
+assert.equal(s23ExactJuneModel.customProjectedOverrides[2026].financeCost, 72000, 'Exact June 30 start FY2026 Financial Expenses = exact Inst. Profit (72,000)');
+
+// Verify Excel, Word, and PDF exports include AI Period-Wise Mapping annotations without breaking formulas
+capturedWorkbooks.length = 0;
+exportsMod.clearCapturedDocxExportsForTest();
+const s23JProfile = { ...engine.INITIAL_COMPANY_PROFILE, financialYearEnd: 'June 30' as const };
+const s23JDscr = engine.calculateDebtServiceCoverage(s23JuneInputs, s23JInc, s23JBs, s23JCf, s23JuneEnriched);
+const s23JReport = engine.computeComprehensiveLoanIntegration({
+  allYearsInputs: s23JuneInputs,
+  companyProfile: s23JProfile,
+  assumptions: s23JuneModel.assumptions,
+  parsedSchedule: s23JuneEnriched,
+  isScheduleImplemented: true,
+});
+exportsMod.exportRepaymentScheduleExcel(s23JProfile, s23JuneEnriched, s23JDscr, 's23_ai_period.xlsx', s23JReport);
+assert.equal(capturedWorkbooks.length, 1, 'Expected S23 Excel workbook');
+validateFormulaCells(capturedWorkbooks[0].wb);
+const s23AnnualCsv = xlsxCjs.utils.sheet_to_csv(capturedWorkbooks[0].wb.Sheets['2. Annual Debt Summary']);
+assert(s23AnnualCsv.includes('AI Period-Wise Mapping') && s23AnnualCsv.includes('gemini-4-hydrogen'), 'Annual Debt Summary sheet carries AI Period-Wise Mapping annotation');
+const s23AuditCsv = xlsxCjs.utils.sheet_to_csv(capturedWorkbooks[0].wb.Sheets['Loan Audit & Roll-Forward']);
+assert(s23AuditCsv.includes('AI Period-Wise Mapping Status'), 'Loan Audit sheet carries AI Period-Wise Mapping Status');
+await exportsMod.exportRepaymentScheduleWord(s23JProfile, s23JuneEnriched, s23JDscr, 's23_ai_period.docx', s23JReport);
+assert.equal(exportsMod.getCapturedDocxExportsForTest().length, 1, 'Expected S23 Word export');
+exportsMod.exportRepaymentSchedulePdf(s23JProfile, s23JuneEnriched, s23JDscr, 's23_ai_period.pdf', s23JReport);
+assert(nodeFs.existsSync('s23_ai_period.pdf'), 'Expected S23 PDF export');
+try { nodeFs.unlinkSync('s23_ai_period.pdf'); } catch {}
+
+// Switch same schedule to December 31 and verify Financial Expenses & Repayment of Borrowings update symmetrically
+const s23DecModel = engine.implementRepaymentScheduleIntoModel({
+  schedule: s23DecEnriched,
+  historicalYearsStore: s23HistStore,
+  customProjectedOverrides: {},
+  assumptions: s23Assump,
+  financialYearEnd: 'December 31',
+});
+assert.equal(s23DecModel.customProjectedOverrides[2026].financeCost, 177000, 'Dec 31 FY2026 Financial Expenses = 177,000');
+assert.equal(s23DecModel.customProjectedOverrides[2026].repaymentOfBorrowings, 800000, 'Dec 31 FY2026 Repayment of Borrowings = 800,000');
+assert.equal(s23DecModel.customProjectedOverrides[2027].financeCost, 24000, 'Dec 31 FY2027 Financial Expenses = 24,000');
+assert.equal(s23DecModel.customProjectedOverrides[2027].repaymentOfBorrowings, 400000, 'Dec 31 FY2027 Repayment of Borrowings = 400,000');
+
 console.log('ALL VERIFICATION CHECKS PASSED! Workbooks:', capturedWorkbooks.map(c => c.filename), 'Docx:', s12Docx.map(d => `${d.filename}(${d.size}B)`));
+
 
 
 
