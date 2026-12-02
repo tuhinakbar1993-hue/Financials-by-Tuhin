@@ -793,7 +793,7 @@ export const StatementsViewer: React.FC<StatementsViewerProps> = ({
               </span>
             </div>
             <p className="text-xs text-slate-600 mt-1">
-              {companyProfile.companyName?.trim() || 'Untitled Entity'} · {companyProfile.accountingFramework} · {companyProfile.reportingCurrency} in {companyProfile.reportingUnit} · FY End: {normalizeFinancialYearEnd(companyProfile.financialYearEnd)}
+              {companyProfile.companyName?.trim() || 'Untitled Entity'} · {companyProfile.accountingFramework} · {companyProfile.reportingCurrency} in {companyProfile.reportingUnit} · FY End: {normalizeFinancialYearEnd(companyProfile.financialYearEnd)} ({normalizeFinancialYearEnd(companyProfile.financialYearEnd) === 'June 30' ? '01 Jul (Y-1) – 30 Jun Y' : '01 Jan Y – 31 Dec Y'})
             </p>
           </div>
 
@@ -1155,6 +1155,7 @@ export const StatementsViewer: React.FC<StatementsViewerProps> = ({
           onToggleProjectedYear={onToggleProjectedYear}
           onSetHistoricalYears={onSetHistoricalYears}
           onSetProjectedYears={onSetProjectedYears}
+          financialYearEnd={companyProfile.financialYearEnd}
         />
       )}
 

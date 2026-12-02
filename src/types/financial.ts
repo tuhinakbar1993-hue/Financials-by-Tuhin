@@ -117,6 +117,7 @@ export interface YearDataInput {
   isScheduleLocked?: boolean;
   schedulePrincipalLocked?: number;
   scheduleFinanceCostLocked?: number;
+  isScheduleDerivedLoanLedger?: boolean;
 
   // Date-wise Loan Recognition & Roll-Forward Tracking (Req A-K)
   loanOpeningBalance?: number;
@@ -666,6 +667,9 @@ export interface LoanFacilitySchedule {
 
 export interface AnnualRepaymentSummary {
   financialYear: number;
+  fyStartDateISO?: string;
+  fyEndDateISO?: string;
+  periodLabel?: string;
   installmentCount: number;
   totalPrincipal: number; // Exact sum of Inst. Principal -> Repayment from Borrowings and Financing
   totalProfit: number; // Exact sum of Inst. Profit -> Finance Cost
@@ -689,6 +693,18 @@ export interface ParsedRepaymentSchedule {
   grandTotalOverdueProfit?: number;
   grandTotalDebtService: number;
   closingBalance?: number;
+  financialYearEnd?: FinancialYearEndOption;
+  selectedHorizonTotals?: {
+    principal: number;
+    profit: number;
+    debtService: number;
+    installmentCount: number;
+    coveredYears: number[];
+    outOfHorizonYears: number[];
+    outOfHorizonRowCount: number;
+    outOfHorizonPrincipal: number;
+    outOfHorizonProfit: number;
+  };
   validationErrors: string[];
   validationWarnings: string[];
   isValid: boolean;

@@ -186,32 +186,43 @@ export function computeDeterministicLoanAdjustmentYears(
       reasoning = `Pre-disbursement period prior to ${resolvedEffISO || disbursementDateRaw || `FY ${effectiveFY}`}.`;
     } else if (isFutureRescheduling && !my.isProjected && effectiveFY !== undefined && my.year < effectiveFY) {
       // Pre-rescheduling historical years: maintain existing/rescheduled facility continuity smoothly
+      const stepRepay =
+        my.existingRepaymentOfBorrowings > 0 && my.existingLongTermBorrowings > 0
+          ? r2(my.existingRepaymentOfBorrowings)
+          : 0;
       const histOpen =
         i === 0
           ? r2(
               my.existingLongTermBorrowings > 0
-                ? my.existingLongTermBorrowings
+                ? my.existingLongTermBorrowings + stepRepay
                 : preReschedAnchor
             )
           : opening;
       const adjustedOpening = i === 0 ? histOpen : opening;
       activeDays = fyTotalDays;
-      const stepRepay =
-        my.year < maxHistYear && my.existingRepaymentOfBorrowings > 0 && my.existingLongTermBorrowings > 0
-          ? Math.min(adjustedOpening, r2(my.existingRepaymentOfBorrowings))
-          : 0;
-      const avgBal = adjustedOpening;
-      periodInt = r2(avgBal * rateFrac * (activeDays / fyTotalDays));
-      finCostAdj = periodInt > 0 ? periodInt : r2(my.existingFinanceCost);
-      // Last historical year arrives at preReschedAnchor (or maintains continuity) if no schedule repayments yet
-      if (my.year === maxHistYear && !hasExistingHistDebt) {
+      const clampedStepRepay = Math.min(adjustedOpening, stepRepay);
+      if (my.existingLongTermBorrowings > 0.01) {
+        const targetClose = r2(my.existingLongTermBorrowings);
+        if (clampedStepRepay === 0 && targetClose > adjustedOpening + 0.01) {
+          closing = targetClose;
+          disbAdj = r2(targetClose - adjustedOpening);
+          prinRepay = 0;
+        } else {
+          prinRepay = clampedStepRepay;
+          closing = Math.max(0, r2(adjustedOpening - prinRepay));
+        }
+      } else if (my.year === maxHistYear) {
+        // Last historical year arrives at preReschedAnchor if no historical balance was supplied
         closing = preReschedAnchor;
         disbAdj = closing > adjustedOpening ? r2(closing - adjustedOpening) : 0;
         prinRepay = adjustedOpening > closing ? r2(adjustedOpening - closing) : 0;
       } else {
-        prinRepay = stepRepay;
+        prinRepay = clampedStepRepay;
         closing = Math.max(0, r2(adjustedOpening - prinRepay));
       }
+      const avgBal = r2((adjustedOpening + closing) / 2);
+      periodInt = r2(avgBal * rateFrac * (activeDays / fyTotalDays));
+      finCostAdj = periodInt > 0 ? periodInt : r2(my.existingFinanceCost);
       // Rewrite opening on first year when historical balance already existed before window start
       if (i === 0) {
         yearsOut.push({

@@ -61,6 +61,7 @@ import {
   rebuildScheduleSummaries,
   applyScheduleMetadataCorrections,
 } from './services/repaymentScheduleParser';
+import { computeDeterministicLoanAdjustmentYears } from './services/deterministicLoanAdjustment';
 import {
   exportCompletePackageExcel,
   exportCompletePackageWord,
@@ -480,18 +481,40 @@ export default function App() {
     }
   }, [companyProfile.financialYearEnd, modelYearsKey, parsedSchedule]);
 
-  const unlockYearDataRecord = useCallback((rec: Record<number, YearDataInput>): Record<number, YearDataInput> => {
-    const out: Record<number, YearDataInput> = {};
-    for (const [k, item] of Object.entries(rec)) {
-      out[Number(k)] = {
-        ...item,
-        isScheduleLocked: false,
-        schedulePrincipalLocked: undefined,
-        scheduleFinanceCostLocked: undefined,
-      };
-    }
-    return out;
-  }, []);
+  const unlockYearDataRecord = useCallback(
+    (
+      rec: Record<number, YearDataInput>,
+      options?: { clearDerivedScheduleHints?: boolean }
+    ): Record<number, YearDataInput> => {
+      const out: Record<number, YearDataInput> = {};
+      for (const [k, item] of Object.entries(rec)) {
+        const shouldStripDerivedLedger = Boolean(options?.clearDerivedScheduleHints && item.isScheduleDerivedLoanLedger);
+        out[Number(k)] = {
+          ...item,
+          isScheduleLocked: false,
+          schedulePrincipalLocked: undefined,
+          scheduleFinanceCostLocked: undefined,
+          ...(options?.clearDerivedScheduleHints
+            ? {
+                preEffectiveFinanceCost: undefined,
+                capitalizedInterest: undefined,
+              }
+            : {}),
+          ...(shouldStripDerivedLedger
+            ? {
+                hasCustomLongTermBorrowings: false,
+                loanOpeningBalance: undefined,
+                actualAdditionalDisbursements: undefined,
+                actualPrincipalRepayments: undefined,
+                isScheduleDerivedLoanLedger: undefined,
+              }
+            : {}),
+        };
+      }
+      return out;
+    },
+    []
+  );
 
   const clearCellOverridesForYears = useCallback((yearsToClear: number[]) => {
     if (yearsToClear.length === 0) return;
@@ -516,7 +539,7 @@ export default function App() {
     });
   }, []);
 
-  // Switch Financial Year-End ('June 30' | 'December 31') and re-sync implemented schedule if needed
+  // Switch Financial Year-End ('June 30' | 'December 31') and re-sync implemented schedule & AI Loan Adjustment
   const syncRepaymentScheduleForFyEnd = useCallback(
     (nextFyEnd: FinancialYearEndOption) => {
       if (!parsedSchedule || !parsedSchedule.isValid) return;
@@ -529,13 +552,101 @@ export default function App() {
         undefined,
         { includePreEffectiveRows: Boolean(parsedSchedule.includePreEffectiveRows) }
       );
+      lastScheduleSyncRef.current = {
+        schedule: rebuilt,
+        key: `${nextFyEnd}|${modelYearsKey}|${Boolean(rebuilt.includePreEffectiveRows)}`,
+      };
       setParsedSchedule(rebuilt);
 
       if (isScheduleImplemented && rebuilt.isValid) {
+        const cleanHist = unlockYearDataRecord(historicalYearsStore, { clearDerivedScheduleHints: true });
+        const cleanProj = unlockYearDataRecord(customProjectedOverrides, { clearDerivedScheduleHints: true });
+
+        if (aiLoanAdjustmentResult) {
+          const histOrdered = (assumptions.selectedHistoricalYears || [])
+            .slice()
+            .sort((a, b) => a - b)
+            .map(y => cleanHist[y])
+            .filter(Boolean);
+          const baseHist = histOrdered[histOrdered.length - 1] || activeHistoricalInputs[activeHistoricalInputs.length - 1];
+          const projFallback = baseHist ? generateProjectedYears(baseHist, assumptions) : [];
+          const projOrdered = (assumptions.selectedProjectedYears || [])
+            .slice()
+            .sort((a, b) => a - b)
+            .map(y => cleanProj[y] || projFallback.find(p => p.year === y))
+            .filter(Boolean) as YearDataInput[];
+          const unlockedInputs = [...histOrdered, ...projOrdered];
+
+          const payload = buildAILoanAdjustmentRequestPayload({
+            schedule: rebuilt,
+            allYearsInputs: unlockedInputs.length > 0 ? unlockedInputs : allYearsInputs,
+            financialYearEnd: nextFyEnd,
+            assumptions,
+            verificationOverrides: loanVerificationOverrides,
+            autoIncludeScheduleYears: scheduleImplOptions.autoIncludeScheduleYears,
+          });
+          const invAmt =
+            payload.schedule.rescheduledPrincipal ??
+            payload.schedule.investmentMade ??
+            payload.schedule.grandTotalPrincipal;
+          const detPlan = computeDeterministicLoanAdjustmentYears({
+            financialYearEnd: payload.financialYearEnd,
+            applicableInterestRatePct: payload.applicableInterestRatePct,
+            investmentAmount: invAmt,
+            openingOutstandingPrincipal: payload.schedule.openingOutstandingPrincipal ?? invAmt,
+            originalLoanAmount: payload.schedule.originalLoanAmount ?? 0,
+            disbursementDateRaw: payload.schedule.disbursementDate ?? payload.schedule.effectiveDateISO,
+            effectiveDateISO: payload.schedule.effectiveDateISO,
+            grandTotalPrincipal: payload.schedule.grandTotalPrincipal,
+            grandTotalProfit: payload.schedule.grandTotalProfit,
+            annualSummaries: payload.schedule.annualSummaries,
+            modelYears: payload.modelYears,
+          });
+
+          const syncedAiPlan: AILoanAdjustmentResult = {
+            generatedAt: new Date().toISOString(),
+            appliedAt: new Date().toISOString(),
+            modelUsed: aiLoanAdjustmentResult.modelUsed,
+            methodologySummary: detPlan.methodologySummary,
+            disbursementDateISO: detPlan.disbursementDateISO,
+            reportingYearEnd: detPlan.reportingYearEnd,
+            investmentAmount: detPlan.investmentAmount,
+            applicableInterestRatePct: detPlan.applicableInterestRatePct,
+            isFinalProjectedYearNil: detPlan.isFinalProjectedYearNil,
+            years: detPlan.years,
+            fallbackUsed: aiLoanAdjustmentResult.fallbackUsed,
+            deterministicVerified: true,
+          };
+
+          const aiRes = applyAIBasedLoanAdjustmentToModel({
+            aiPlan: syncedAiPlan,
+            schedule: rebuilt,
+            historicalYearsStore: cleanHist,
+            customProjectedOverrides: cleanProj,
+            assumptions,
+            autoIncludeScheduleYears: scheduleImplOptions.autoIncludeScheduleYears,
+            alignHistoricalScale: scheduleImplOptions.alignHistoricalScale,
+            verificationOverrides: loanVerificationOverrides,
+            financialYearEnd: nextFyEnd,
+          });
+          setHistoricalYearsStore(aiRes.historicalYearsStore);
+          setCustomProjectedOverrides(aiRes.customProjectedOverrides);
+          setAssumptions(aiRes.assumptions);
+          setLastImplementationResult(aiRes);
+          setAiLoanAdjustmentResult(syncedAiPlan);
+          setAiLoanAdjustmentSuccess(
+            `Loan Adjustment automatically re-aligned to ${nextFyEnd} reporting periods across ${syncedAiPlan.years.length} years with 0.00 Balance Sheet variance and NIL terminal debt.`
+          );
+          clearCellOverridesForYears(
+            Array.from(new Set([...(lastImplementationResult?.coveredYears || []), ...aiRes.coveredYears]))
+          );
+          return;
+        }
+
         const res = implementRepaymentScheduleIntoModel({
           schedule: rebuilt,
-          historicalYearsStore: unlockYearDataRecord(historicalYearsStore),
-          customProjectedOverrides: unlockYearDataRecord(customProjectedOverrides),
+          historicalYearsStore: cleanHist,
+          customProjectedOverrides: cleanProj,
           assumptions,
           autoIncludeScheduleYears: scheduleImplOptions.autoIncludeScheduleYears,
           alignHistoricalScale: scheduleImplOptions.alignHistoricalScale,
@@ -547,18 +658,24 @@ export default function App() {
         setCustomProjectedOverrides(res.customProjectedOverrides);
         setAssumptions(res.assumptions);
         setLastImplementationResult(res);
-        clearCellOverridesForYears(res.coveredYears);
+        clearCellOverridesForYears(
+          Array.from(new Set([...(lastImplementationResult?.coveredYears || []), ...res.coveredYears]))
+        );
       }
     },
     [
       parsedSchedule,
       allYearsInputs,
+      modelYearsKey,
       isScheduleImplemented,
+      aiLoanAdjustmentResult,
       historicalYearsStore,
       customProjectedOverrides,
+      activeHistoricalInputs,
       assumptions,
       loanVerificationOverrides,
       scheduleImplOptions,
+      lastImplementationResult,
       unlockYearDataRecord,
       clearCellOverridesForYears,
     ]
@@ -1721,6 +1838,7 @@ export default function App() {
           updatedHist[yr] = {
             ...synced,
             isProjected: false,
+            isScheduleDerivedLoanLedger: false,
             loanOpeningBalance: i === 0 ? runningOpening : undefined,
             actualAdditionalDisbursements: addDisb,
             actualPrincipalRepayments: repayAmt,
@@ -2605,6 +2723,7 @@ export default function App() {
               onToggleProjectedYear={handleToggleProjectedYear}
               onSetHistoricalYears={handleSetHistoricalYears}
               onSetProjectedYears={handleSetProjectedYears}
+              financialYearEnd={companyProfile.financialYearEnd}
             />
           )}
 

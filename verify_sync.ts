@@ -3528,6 +3528,248 @@ exportsMod.exportCompletePackagePdf(
 pdfHookActive = false;
 xlsxCjs.writeFile = origWriteFile;
 
+// ============================================================================
+// 22. FINANCIAL YEAR-END (JUNE 30 & DECEMBER 31) BOUNDARY ENFORCEMENT & SWITCHING
+// ============================================================================
+// A. Strict boundary assignment for June 30 vs December 31 (including ISO timestamps)
+assert.equal(engine.findFinancialYearForDate('2025-06-30', 'June 30'), 2025, '2025-06-30 belongs to FY 2025 under June 30');
+assert.equal(engine.findFinancialYearForDate('2025-07-01', 'June 30'), 2026, '2025-07-01 belongs to FY 2026 under June 30');
+assert.equal(engine.findFinancialYearForDate('2025-06-30T23:59:59Z', 'June 30'), 2025, 'Timestamped 2025-06-30 belongs to FY 2025 under June 30');
+assert.equal(engine.findFinancialYearForDate('2025-07-01T00:00:00Z', 'June 30'), 2026, 'Timestamped 2025-07-01 belongs to FY 2026 under June 30');
+assert.equal(engine.findFinancialYearForDate('2025-01-01', 'December 31'), 2025, '2025-01-01 belongs to FY 2025 under December 31');
+assert.equal(engine.findFinancialYearForDate('2025-12-31', 'December 31'), 2025, '2025-12-31 belongs to FY 2025 under December 31');
+
+assert.equal(parserMod.getFinancialYearForDate('2025-06-30T12:00:00Z', 'June 30'), 2025, 'Parser must assign timestamped June 30 to FY 2025');
+assert.equal(parserMod.getFinancialYearForDate('2025-07-01T08:00:00Z', 'June 30'), 2026, 'Parser must assign timestamped July 1 to FY 2026');
+
+// B. Period boundary table test across June 30 and December 31 cutoff dates
+const fyBoundaryCsv = [
+  'Disbursement Date,01/01/2025,Investment Made,1000000',
+  'Event Type,EMI Date,Inst. Principal,Inst. Profit,Balance,Total',
+  'Disbursement,01/01/2025,0,0,1000000,0',
+  'Repayment 1,30/06/2025,100000,45000,900000,145000',
+  'Repayment 2,01/07/2025,150000,40000,750000,190000',
+  'Repayment 3,31/12/2025,200000,35000,550000,235000',
+  'Repayment 4,30/06/2026,250000,25000,300000,275000',
+  'Repayment 5,15/10/2026,300000,15000,0,315000',
+].join('\n');
+
+const boundaryJuneSched = parserMod.parseRepaymentScheduleText(fyBoundaryCsv, 'June 30', [2024, 2025, 2026], 'BoundaryTest.csv');
+assert.equal(boundaryJuneSched.financialYearEnd, 'June 30', 'Parsed schedule records normalized June 30 FY end');
+const j2025 = boundaryJuneSched.annualSummaries.find(s => s.financialYear === 2025)!;
+const j2026 = boundaryJuneSched.annualSummaries.find(s => s.financialYear === 2026)!;
+const j2027 = boundaryJuneSched.annualSummaries.find(s => s.financialYear === 2027)!;
+assert.equal(j2025.fyStartDateISO, '2024-07-01', 'June 30 FY 2025 start bound');
+assert.equal(j2025.fyEndDateISO, '2025-06-30', 'June 30 FY 2025 end bound');
+assert.equal(j2025.totalPrincipal, 100000, 'June 30 FY 2025 includes only 30/06/2025 installment');
+assert.equal(j2026.fyStartDateISO, '2025-07-01', 'June 30 FY 2026 start bound');
+assert.equal(j2026.fyEndDateISO, '2026-06-30', 'June 30 FY 2026 end bound');
+assert.equal(j2026.totalPrincipal, 600000, 'June 30 FY 2026 includes 01/07/2025 + 31/12/2025 + 30/06/2026');
+assert.equal(j2027.totalPrincipal, 300000, 'June 30 FY 2027 includes 15/10/2026 installment');
+assert.equal(boundaryJuneSched.selectedHorizonTotals?.outOfHorizonRowCount, 1, 'Out-of-horizon count tracks FY 2027 when horizon ends 2026');
+assert.deepEqual(boundaryJuneSched.selectedHorizonTotals?.outOfHorizonYears, [2027], 'Out-of-horizon years tracks [2027]');
+
+const boundaryDecSched = parserMod.rebuildScheduleSummaries(boundaryJuneSched.rows, boundaryJuneSched.metadata, 'December 31', [2024, 2025, 2026]);
+assert.equal(boundaryDecSched.financialYearEnd, 'December 31', 'Rebuilt schedule records normalized December 31 FY end');
+const d2025 = boundaryDecSched.annualSummaries.find(s => s.financialYear === 2025)!;
+const d2026 = boundaryDecSched.annualSummaries.find(s => s.financialYear === 2026)!;
+assert.equal(d2025.fyStartDateISO, '2025-01-01', 'Dec 31 FY 2025 start bound');
+assert.equal(d2025.fyEndDateISO, '2025-12-31', 'Dec 31 FY 2025 end bound');
+assert.equal(d2025.totalPrincipal, 450000, 'Dec 31 FY 2025 includes 30/06 + 01/07 + 31/12/2025');
+assert.equal(d2026.totalPrincipal, 550000, 'Dec 31 FY 2026 includes 30/06 + 15/10/2026');
+assert.equal(boundaryDecSched.selectedHorizonTotals?.outOfHorizonRowCount, 0, 'Dec 31 2024-2026 has zero out-of-horizon rows');
+
+// C. Bidirectional Switching (Dec 31 -> June 30 -> Dec 31) with Active AI/Deterministic Loan Adjustment & Standard Schedule
+const switchCsv = [
+  'Original Loan Amount,2000000,Installment Frequency,Half-Yearly,No. of Installments,5',
+  'Effective Date,01/10/2025,Rescheduled Principal,2000000,Annual Profit Rate,12.00%',
+  'Event Type,EMI Date,Inst. Principal,Inst. Profit,Balance,Total',
+  'Disbursement,01/10/2025,0,0,2000000,0',
+  'Repayment 1,01/11/2025,100000,20000,1900000,120000',
+  'Repayment 2,01/05/2026,300000,90000,1600000,390000',
+  'Repayment 3,01/11/2026,400000,75000,1200000,475000',
+  'Repayment 4,01/05/2027,500000,55000,700000,555000',
+  'Repayment 5,01/11/2027,700000,35000,0,735000',
+].join('\n');
+
+const swBaseHistStore = Object.fromEntries(engine.INITIAL_HISTORICAL_INPUTS.map(i => [i.year, { ...i }]));
+const swBaseAssump: typeof engine.DEFAULT_PROJECTION_ASSUMPTIONS = {
+  ...engine.DEFAULT_PROJECTION_ASSUMPTIONS,
+  selectedHistoricalYears: [2023, 2024, 2025],
+  selectedProjectedYears: [2026, 2027, 2028],
+  projectedYearsCount: 3,
+  loanInterestRatePct: 12.0,
+};
+
+// Step 1: Implement under December 31 (effectiveDate 2025-10-01 is in FY 2025)
+const swDecSched = parserMod.parseRepaymentScheduleText(switchCsv, 'December 31', [2023, 2024, 2025, 2026, 2027, 2028], 'SwitchTest.csv');
+const swDecImpl = engine.implementRepaymentScheduleIntoModel({
+  schedule: swDecSched,
+  historicalYearsStore: swBaseHistStore,
+  customProjectedOverrides: {},
+  assumptions: swBaseAssump,
+  financialYearEnd: 'December 31',
+});
+assert.equal(swDecImpl.historicalYearsStore[2025].repaymentOfBorrowings, 100000, 'Dec 31 FY 2025 captures Nov 2025 principal');
+assert((swDecImpl.historicalYearsStore[2025].preEffectiveFinanceCost ?? 0) > 0, 'Dec 31 FY 2025 mid-year split captures pre-effective interest');
+assert.equal(swDecImpl.customProjectedOverrides[2026].repaymentOfBorrowings, 700000, 'Dec 31 FY 2026 captures May+Nov 2026');
+assert.equal(swDecImpl.customProjectedOverrides[2027].repaymentOfBorrowings, 1200000, 'Dec 31 FY 2027 settles remaining balance');
+assert.equal(swDecImpl.customProjectedOverrides[2028].longTermBorrowings, 0, 'Dec 31 FY 2028 LT Loan is NIL');
+
+// Step 2: Switch to June 30 (effectiveDate 2025-10-01 shifts to FY 2026!)
+const swJuneSched = parserMod.rebuildScheduleSummaries(swDecSched.rows, swDecSched.metadata, 'June 30', [2023, 2024, 2025, 2026, 2027, 2028]);
+const unlockClean = (rec: Record<number, any>) =>
+  Object.fromEntries(
+    Object.entries(rec).map(([k, v]) => [
+      k,
+      { ...v, isScheduleLocked: false, schedulePrincipalLocked: undefined, scheduleFinanceCostLocked: undefined, preEffectiveFinanceCost: undefined, capitalizedInterest: undefined },
+    ])
+  );
+const swJuneImpl = engine.implementRepaymentScheduleIntoModel({
+  schedule: swJuneSched,
+  historicalYearsStore: unlockClean(swDecImpl.historicalYearsStore),
+  customProjectedOverrides: unlockClean(swDecImpl.customProjectedOverrides),
+  assumptions: swDecImpl.assumptions,
+  financialYearEnd: 'June 30',
+});
+assert.equal(swJuneImpl.historicalYearsStore[2025].preEffectiveFinanceCost, undefined, 'Switching Dec 31 -> June 30 must clear stale preEffectiveFinanceCost on FY 2025');
+assert.equal(swJuneImpl.historicalYearsStore[2025].isScheduleLocked, false, 'June 30 FY 2025 has no schedule rows so must not stay locked');
+assert((swJuneImpl.customProjectedOverrides[2026].preEffectiveFinanceCost ?? 0) > 0, 'June 30 FY 2026 captures shifted pre-effective interest (01/07/2025-01/10/2025)');
+assert.equal(swJuneImpl.customProjectedOverrides[2026].repaymentOfBorrowings, 400000, 'June 30 FY 2026 covers Jul 2025 - Jun 2026 (Nov 25 + May 26 = 400,000)');
+assert.equal(swJuneImpl.customProjectedOverrides[2027].repaymentOfBorrowings, 900000, 'June 30 FY 2027 covers Jul 2026 - Jun 2027 (Nov 26 + May 27 = 900,000)');
+assert.equal(swJuneImpl.customProjectedOverrides[2028].repaymentOfBorrowings, 700000, 'June 30 FY 2028 covers Jul 2027 - Jun 2028 (Nov 27 = 700,000)');
+assert.equal(swJuneImpl.customProjectedOverrides[2028].longTermBorrowings, 0, 'June 30 FY 2028 LT Loan settles to NIL (0)');
+
+// Verify AI / Deterministic loan adjustment + 5 Statements + CA Audit + Export under June 30
+const swJuneInputs = [
+  ...swJuneImpl.assumptions.selectedHistoricalYears!.map(y => swJuneImpl.historicalYearsStore[y]),
+  ...swJuneImpl.assumptions.selectedProjectedYears!.map(y => swJuneImpl.customProjectedOverrides[y]),
+];
+const swJunePayload = engine.buildAILoanAdjustmentRequestPayload({
+  schedule: swJuneSched,
+  allYearsInputs: swJuneInputs,
+  financialYearEnd: 'June 30',
+  assumptions: swJuneImpl.assumptions,
+});
+assert.equal(swJunePayload.financialYearEnd, 'June 30', 'June payload FY end must be June 30');
+assert.equal(swJunePayload.modelYears.find(m => m.year === 2024)!.fyTotalDays, 366, 'June 30 FY 2024 includes Feb 29, 2024 -> 366 days');
+assert.equal(swJunePayload.modelYears.find(m => m.year === 2025)!.fyTotalDays, 365, 'June 30 FY 2025 has 365 days');
+const swJuneDetPlan = detLoanMod.computeDeterministicLoanAdjustmentYears({
+  financialYearEnd: swJunePayload.financialYearEnd,
+  applicableInterestRatePct: swJunePayload.applicableInterestRatePct,
+  investmentAmount: swJunePayload.schedule.rescheduledPrincipal ?? swJunePayload.schedule.grandTotalPrincipal,
+  openingOutstandingPrincipal: swJunePayload.schedule.openingOutstandingPrincipal ?? swJunePayload.schedule.grandTotalPrincipal,
+  originalLoanAmount: swJunePayload.schedule.originalLoanAmount ?? 0,
+  disbursementDateRaw: swJunePayload.schedule.disbursementDate ?? swJunePayload.schedule.effectiveDateISO,
+  effectiveDateISO: swJunePayload.schedule.effectiveDateISO,
+  grandTotalPrincipal: swJunePayload.schedule.grandTotalPrincipal,
+  grandTotalProfit: swJunePayload.schedule.grandTotalProfit,
+  annualSummaries: swJunePayload.schedule.annualSummaries,
+  modelYears: swJunePayload.modelYears,
+});
+const swJuneAiApplied = engine.applyAIBasedLoanAdjustmentToModel({
+  aiPlan: {
+    generatedAt: new Date().toISOString(),
+    modelUsed: 'deterministic-verifier',
+    methodologySummary: swJuneDetPlan.methodologySummary,
+    disbursementDateISO: swJuneDetPlan.disbursementDateISO,
+    reportingYearEnd: swJuneDetPlan.reportingYearEnd,
+    investmentAmount: swJuneDetPlan.investmentAmount,
+    applicableInterestRatePct: swJuneDetPlan.applicableInterestRatePct,
+    isFinalProjectedYearNil: swJuneDetPlan.isFinalProjectedYearNil,
+    years: swJuneDetPlan.years,
+  },
+  schedule: swJuneSched,
+  historicalYearsStore: unlockClean(swJuneImpl.historicalYearsStore),
+  customProjectedOverrides: unlockClean(swJuneImpl.customProjectedOverrides),
+  assumptions: swJuneImpl.assumptions,
+  financialYearEnd: 'June 30',
+});
+const swJuneOrdered = [
+  ...swJuneAiApplied.assumptions.selectedHistoricalYears!.map(y => swJuneAiApplied.historicalYearsStore[y]),
+  ...swJuneAiApplied.assumptions.selectedProjectedYears!.map(y => swJuneAiApplied.customProjectedOverrides[y]),
+];
+const swJuneFa = engine.calculateScheduleOfFixedAssets(swJuneOrdered);
+const swJuneInc = engine.calculateIncomeStatement(swJuneOrdered, swJuneFa);
+const swJuneCf = engine.calculateCashFlowStatement(swJuneOrdered, swJuneInc, swJuneFa);
+const swJuneEq = engine.calculateEquityStatement(swJuneOrdered, swJuneInc);
+const swJuneBs = engine.calculateBalanceSheet(swJuneOrdered, swJuneEq, swJuneFa, swJuneCf, undefined, swJuneInc);
+assert(swJuneBs.every(b => Math.abs(b.balanceCheck) < 0.01), 'June 30 AI/det BS must balance 0.00');
+assert(swJuneCf.every(c => c.reconciliationStatus === 'RECONCILED'), 'June 30 AI/det CF must reconcile');
+assert.equal(swJuneBs[swJuneBs.length - 1].longTermBorrowings, 0, 'June 30 final LT loan must equal 0');
+
+const swJuneProfile = { ...engine.INITIAL_COMPANY_PROFILE, financialYearEnd: 'June 30' as const };
+const swJuneLoanRep = engine.computeComprehensiveLoanIntegration({
+  allYearsInputs: swJuneOrdered,
+  companyProfile: swJuneProfile,
+  assumptions: swJuneAiApplied.assumptions,
+  parsedSchedule: swJuneSched,
+  isScheduleImplemented: true,
+});
+assert.equal(swJuneLoanRep.financialYearEnd, 'June 30', 'Loan report must report June 30');
+assert.equal(swJuneLoanRep.failCount, 0, 'June 30 16-item loan report must have 0 fails');
+assert.equal(swJuneLoanRep.checklist.find(c => c.code === 'CHK-08')!.severity, 'pass', 'CHK-08 must pass under June 30');
+
+const swJuneAudit = auditMod.runComprehensiveCharteredAudit({
+  inputs: swJuneOrdered,
+  incomeStatements: swJuneInc,
+  balanceSheets: swJuneBs,
+  cashFlowStatements: swJuneCf,
+  equityStatements: swJuneEq,
+  fixedAssetsSchedule: swJuneFa,
+  debtServiceCoverage: engine.calculateDebtServiceCoverage(swJuneOrdered, swJuneInc, swJuneBs, swJuneCf, swJuneSched),
+  assumptions: swJuneAiApplied.assumptions,
+  companyProfile: swJuneProfile,
+  cellOverrides: {},
+  statementConfig: engine.DEFAULT_STATEMENT_CONFIG_ITEMS,
+  parsedSchedule: swJuneSched,
+  isScheduleImplemented: true,
+  loanIntegrationReport: swJuneLoanRep,
+});
+assert(
+  swJuneAudit.passedChecks.some(c => c.id === 'pass-fy-period-boundaries' && c.label.includes('June 30')),
+  'CA Audit must explicitly verify June 30 period boundaries'
+);
+
+// Step 3: Switch back June 30 -> December 31 and confirm full symmetry
+const swBackDecSched = parserMod.rebuildScheduleSummaries(swJuneSched.rows, swJuneSched.metadata, 'December 31', swJuneOrdered.map(y => y.year));
+const swBackDecImpl = engine.implementRepaymentScheduleIntoModel({
+  schedule: swBackDecSched,
+  historicalYearsStore: unlockClean(swJuneAiApplied.historicalYearsStore),
+  customProjectedOverrides: unlockClean(swJuneAiApplied.customProjectedOverrides),
+  assumptions: swJuneAiApplied.assumptions,
+  financialYearEnd: 'December 31',
+});
+assert.equal(swBackDecImpl.historicalYearsStore[2025].repaymentOfBorrowings, 100000, 'Switching June 30 -> Dec 31 restores FY 2025 Nov 2025 repayment');
+assert.equal(swBackDecImpl.customProjectedOverrides[2026].repaymentOfBorrowings, 700000, 'Switching June 30 -> Dec 31 restores FY 2026 700,000 repayment');
+assert.equal(swBackDecImpl.customProjectedOverrides[2027].repaymentOfBorrowings, 1200000, 'Switching June 30 -> Dec 31 restores FY 2027 1,200,000 repayment');
+assert.equal(swBackDecImpl.customProjectedOverrides[2028].longTermBorrowings, 0, 'Switching June 30 -> Dec 31 maintains NIL terminal LT loan');
+
+// Verify Excel/Word/PDF exports under June 30 show 30.06.YYYY and 01.07..30.06 period labels
+capturedWorkbooks.length = 0;
+exportsMod.clearCapturedDocxExportsForTest();
+const swJunePrevFmt = engine.buildPreviousFormatData(swJuneOrdered, swJuneInc, swJuneBs, swJuneCf, swJuneEq, swJuneFa, undefined, 'June 30');
+const swJuneProjFmt = engine.buildProjectedFormatData(swJuneOrdered, swJuneInc, swJuneBs, swJuneCf, swJuneEq, swJuneFa, undefined, 'June 30');
+const swJuneNotes = engine.generateNotesToFinancialStatements(swJuneProfile, swJuneOrdered.map(y => y.year), swJuneInc, swJuneBs, swJuneCf, swJuneFa);
+const swJuneDscr = engine.calculateDebtServiceCoverage(swJuneOrdered, swJuneInc, swJuneBs, swJuneCf, swJuneSched);
+
+exportsMod.exportPreviousFinancialsExcel(swJuneProfile, swJunePrevFmt, swJuneNotes, 's22_june_prev.xlsx');
+exportsMod.exportProjectedFinancialsExcel(swJuneProfile, swJuneProjFmt, 's22_june_proj.xlsx');
+exportsMod.exportRepaymentScheduleExcel(swJuneProfile, swJuneSched, swJuneDscr, 's22_june_sched.xlsx', swJuneLoanRep);
+assert.equal(capturedWorkbooks.length, 3, 'Expected 3 June 30 workbooks');
+for (const { wb } of capturedWorkbooks) {
+  validateFormulaCells(wb);
+}
+const s22PrevCsv = xlsxCjs.utils.sheet_to_csv(capturedWorkbooks[0].wb.Sheets[capturedWorkbooks[0].wb.SheetNames[0]]);
+assert(s22PrevCsv.includes('30 JUNE') || s22PrevCsv.includes('30.06.'), 'June 30 previous Excel export must carry 30 JUNE / 30.06 headers');
+const s22AnnualCsv = xlsxCjs.utils.sheet_to_csv(capturedWorkbooks[2].wb.Sheets['2. Annual Debt Summary']);
+assert(s22AnnualCsv.includes('01.07.2025') && s22AnnualCsv.includes('30.06.2026'), 'June 30 schedule summary export must carry 01.07.2025–30.06.2026 bounds');
+await exportsMod.exportRepaymentScheduleWord(swJuneProfile, swJuneSched, swJuneDscr, 's22_june_sched.docx', swJuneLoanRep);
+assert.equal(exportsMod.getCapturedDocxExportsForTest().length, 1, 'Expected June 30 schedule Word export');
+exportsMod.exportRepaymentSchedulePdf(swJuneProfile, swJuneSched, swJuneDscr, 's22_june_sched.pdf', swJuneLoanRep);
+assert(nodeFs.existsSync('s22_june_sched.pdf'), 'Expected June 30 schedule PDF export');
+try { nodeFs.unlinkSync('s22_june_sched.pdf'); } catch {}
+
 console.log('ALL VERIFICATION CHECKS PASSED! Workbooks:', capturedWorkbooks.map(c => c.filename), 'Docx:', s12Docx.map(d => `${d.filename}(${d.size}B)`));
 
 

@@ -134,7 +134,7 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
             {/* Compact Financial Year-End Toggle */}
             {onChangeFinancialYearEnd && (
               <div
-                className="hidden md:flex items-center bg-slate-100/90 border border-slate-200 rounded-lg p-0.5 text-[11px] font-semibold"
+                className="hidden sm:flex items-center bg-slate-100/90 border border-slate-200 rounded-lg p-0.5 text-[11px] font-semibold"
                 title="Select Reporting Financial Year-End"
               >
                 <Calendar className="w-3 h-3 text-emerald-700 ml-1.5 mr-1 shrink-0" />

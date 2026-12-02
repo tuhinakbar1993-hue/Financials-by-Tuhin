@@ -1235,7 +1235,12 @@ export const RepaymentScheduleStudio: React.FC<RepaymentScheduleStudioProps> = (
                 <tbody className="divide-y divide-slate-200/80 tabular-nums">
                   {displayedSummaries.map(row => (
                     <tr key={row.financialYear} className="hover:bg-slate-50">
-                      <td className="py-2 px-4 font-bold text-slate-900">FY {row.financialYear}</td>
+                      <td className="py-2 px-4 font-bold text-slate-900">
+                        <div>FY {row.financialYear}</div>
+                        {row.periodLabel && (
+                          <div className="text-[10px] font-normal text-slate-500">{row.periodLabel}</div>
+                        )}
+                      </td>
                       <td className="py-2 px-3 text-right text-slate-700">{row.installmentCount}</td>
                       <td className="py-2 px-3 text-right font-bold text-rose-700">
                         {fmtAmt(row.totalPrincipal)}

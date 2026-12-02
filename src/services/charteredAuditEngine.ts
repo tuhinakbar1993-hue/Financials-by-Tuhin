@@ -29,6 +29,9 @@ import {
   recalculateYearOnLoanOrRateChange,
   generateAutomaticPrimaryDrivers,
   computeComprehensiveLoanIntegration,
+  normalizeFinancialYearEnd,
+  getFinancialYearBounds,
+  findFinancialYearForDate,
 } from './financialEngine';
 
 export interface RunAuditParams {
@@ -735,6 +738,61 @@ export function runComprehensiveCharteredAudit(params: RunAuditParams): Chartere
       standardRef: 'Credit Rescheduling Viability Proof',
       label: 'Pre-Rescheduling Distress vs. Post-Rescheduling Viability Confirmed',
       detail: `Historical servicing deficit (DSCR < 1.00x in ${histDistressed.map(h => h.year).join(', ')}) transitions cleanly to sustainable projected coverage (>= 1.25x).`,
+    });
+  }
+
+  // Financial Year-End & Period Boundary Integrity Verification
+  const activeFyEnd = normalizeFinancialYearEnd(companyProfile.financialYearEnd);
+  const firstInputYr = inputs[0]?.year;
+  const lastInputYr = inputs[inputs.length - 1]?.year;
+  const firstBounds = firstInputYr ? getFinancialYearBounds(firstInputYr, activeFyEnd) : undefined;
+  const lastBounds = lastInputYr ? getFinancialYearBounds(lastInputYr, activeFyEnd) : undefined;
+  const outOfHorizonYears = parsedSchedule?.selectedHorizonTotals?.outOfHorizonYears || [];
+  const scheduleHasBoundarySkew = Boolean(
+    parsedSchedule?.rows.some(r => {
+      if (r.isDisbursement || (r.isPreEffectiveDate && !parsedSchedule.includePreEffectiveRows)) return false;
+      const iso = (r.emiDateISO || '').trim().slice(0, 10);
+      return findFinancialYearForDate(iso, activeFyEnd) !== r.financialYear;
+    })
+  );
+
+  if (scheduleHasBoundarySkew) {
+    findings.push({
+      id: 'audit-fy-boundary-skew',
+      severity: 'critical',
+      category: 'Statutory & Case Disclosures',
+      standardRef: `IAS 1 §36 (${activeFyEnd} Reporting Period Boundary)`,
+      title: `Schedule Installment Period Mismatch Under ${activeFyEnd}`,
+      description: `One or more repayment schedule installments are assigned to a financial year outside the strict ${activeFyEnd} period boundary.`,
+      impactSummary: 'Year-wise Finance Cost and Principal Repayments may misalign with the entity reporting period.',
+      currentValue: 'Misaligned FY Bucket',
+      expectedValue: `Strict ${activeFyEnd} Boundary`,
+      isAutoRectifiable: false,
+      requiresManualVerification: true,
+      manualGuidance: 'Re-select Financial Year-End or re-sync the active Repayment Schedule to rebuild annual summaries.',
+    });
+  } else if (parsedSchedule?.isValid && outOfHorizonYears.length > 0 && isScheduleImplemented) {
+    findings.push({
+      id: 'audit-schedule-out-of-horizon',
+      severity: 'warning',
+      category: 'Loan Rescheduling & Debt Servicing',
+      standardRef: `${activeFyEnd} Horizon Coverage`,
+      title: `Repayment Schedule Extends Beyond Selected Horizon (${outOfHorizonYears.join(', ')})`,
+      description: `${parsedSchedule.selectedHorizonTotals?.outOfHorizonRowCount ?? 0} installment(s) falling in ${outOfHorizonYears.map(y => `FY ${y}`).join(', ')} under ${activeFyEnd} lie outside the currently selected reporting years and are excluded from statement columns.`,
+      impactSummary: 'Total borrowings settlement or cumulative debt service in statements excludes out-of-horizon periods.',
+      currentValue: `${outOfHorizonYears.length} out-of-horizon FY(s)`,
+      expectedValue: 'All schedule FYs included in model horizon',
+      isAutoRectifiable: false,
+      requiresManualVerification: true,
+      manualGuidance: 'Include the remaining schedule years in Year Selection or re-implement with Auto-Include Schedule Years enabled.',
+    });
+  } else if (firstBounds && lastBounds) {
+    passedChecks.push({
+      id: 'pass-fy-period-boundaries',
+      category: 'Statutory & Case Disclosures',
+      standardRef: `IAS 1 §36 (${activeFyEnd})`,
+      label: `Strict ${activeFyEnd} Period Boundaries Enforced`,
+      detail: `All ${inputs.length} periods strictly follow ${activeFyEnd === 'June 30' ? '01 Jul (Y-1) – 30 Jun Y' : '01 Jan Y – 31 Dec Y'} boundaries (${firstBounds.fyStartDateISO} to ${lastBounds.fyEndDateISO}).`,
     });
   }
 

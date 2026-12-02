@@ -42,6 +42,8 @@ import {
   calculateDriverAutoFillSeries,
   ImplementScheduleResult,
   normalizeFinancialYearEnd,
+  formatFyStartDateCode,
+  formatFyEndDateCode,
 } from '../services/financialEngine';
 import { YearSelectorControl } from './YearSelectorControl';
 import { RepaymentScheduleStudio } from './RepaymentScheduleStudio';
@@ -563,6 +565,7 @@ export const FinancialDataEntry: React.FC<FinancialDataEntryProps> = ({
           onToggleProjectedYear={onToggleProjectedYear}
           onSetHistoricalYears={onSetHistoricalYears}
           onSetProjectedYears={onSetProjectedYears}
+          financialYearEnd={companyProfile.financialYearEnd}
         />
       )}
 
@@ -1045,6 +1048,9 @@ export const FinancialDataEntry: React.FC<FinancialDataEntryProps> = ({
                             {y.isProjected ? 'Proj' : 'Hist'}
                           </span>
                         </div>
+                        <div className="text-[9px] font-mono font-normal text-slate-500 mt-0.5">
+                          {formatFyStartDateCode(y.year, currentFyEnd)}–{formatFyEndDateCode(y.year, currentFyEnd)}
+                        </div>
                       </th>
                     ))}
                   </tr>
@@ -1428,7 +1434,10 @@ export const FinancialDataEntry: React.FC<FinancialDataEntryProps> = ({
                           y.isProjected ? 'text-sky-800' : 'text-slate-800'
                         }`}
                       >
-                        {y.year} {y.isProjected ? '(P)' : ''}
+                        <div>{y.year} {y.isProjected ? '(P)' : ''}</div>
+                        <div className="text-[9px] font-mono font-normal text-slate-500">
+                          {formatFyStartDateCode(y.year, currentFyEnd)}–{formatFyEndDateCode(y.year, currentFyEnd)}
+                        </div>
                       </th>
                     ))}
                   </tr>

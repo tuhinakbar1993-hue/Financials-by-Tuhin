@@ -21,6 +21,7 @@ export const DeveloperFirstLookCard: React.FC<DeveloperFirstLookCardProps> = ({
   assumptions,
   onUpdateAssumptions,
   onOpenDeveloperModal,
+  companyProfile,
   baseYear,
   selectedHistoricalYears = [2023, 2024, 2025],
   selectedProjectedYears,
@@ -198,6 +199,7 @@ export const DeveloperFirstLookCard: React.FC<DeveloperFirstLookCardProps> = ({
             onToggleProjectedYear={onToggleProjectedYear}
             onSetHistoricalYears={onSetHistoricalYears}
             onSetProjectedYears={onSetProjectedYears}
+            financialYearEnd={companyProfile?.financialYearEnd}
             compact
           />
         )}

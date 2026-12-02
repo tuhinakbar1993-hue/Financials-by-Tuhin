@@ -1,6 +1,9 @@
 import React, { useState } from 'react';
 import { Calendar, Plus, X, Check, History, TrendingUp } from 'lucide-react';
 
+import { FinancialYearEndOption } from '../types/financial';
+import { normalizeFinancialYearEnd } from '../services/financialEngine';
+
 interface YearSelectorControlProps {
   selectedHistoricalYears: number[];
   selectedProjectedYears: number[];
@@ -8,6 +11,7 @@ interface YearSelectorControlProps {
   onToggleProjectedYear: (year: number) => void;
   onSetHistoricalYears: (years: number[]) => void;
   onSetProjectedYears: (years: number[]) => void;
+  financialYearEnd?: FinancialYearEndOption | string;
   compact?: boolean;
 }
 
@@ -18,8 +22,10 @@ export const YearSelectorControl: React.FC<YearSelectorControlProps> = ({
   onToggleProjectedYear,
   onSetHistoricalYears,
   onSetProjectedYears,
+  financialYearEnd = 'December 31',
   compact = false,
 }) => {
+  const activeFyEnd = normalizeFinancialYearEnd(financialYearEnd);
   const [customHistYear, setCustomHistYear] = useState<string>('');
   const [customProjYear, setCustomProjYear] = useState<string>('');
 
@@ -74,7 +80,10 @@ export const YearSelectorControl: React.FC<YearSelectorControlProps> = ({
             Flexible Year-by-Year Selection (Previous & Projected)
           </h3>
         </div>
-        <div className="flex items-center gap-2 text-[11px] font-mono">
+        <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+          <span className="text-slate-600 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded">
+            {activeFyEnd}: {activeFyEnd === 'June 30' ? '01.07.(Y-1) – 30.06.Y' : '01.01.Y – 31.12.Y'}
+          </span>
           <span className="text-slate-600">
             Previous: <strong className="text-emerald-700">{sortedHist.length}Y</strong>
           </span>

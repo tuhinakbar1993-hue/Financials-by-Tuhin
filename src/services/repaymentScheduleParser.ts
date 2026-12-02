@@ -2,6 +2,7 @@ import * as XLSX from 'xlsx';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import {
   AnnualRepaymentSummary,
+  FinancialYearEndOption,
   LoanFacilitySchedule,
   LoanUserVerificationOverrides,
   ParsedRepaymentSchedule,
@@ -51,20 +52,52 @@ export function parseScheduleNumber(raw: unknown): number {
   return r2(isNeg ? -num : num);
 }
 
+export function normalizeScheduleFyEnd(financialYearEnd?: string): FinancialYearEndOption {
+  return /june|jun|\b06\b/i.test(financialYearEnd || '') ? 'June 30' : 'December 31';
+}
+
+export function getPeriodBoundsForFY(
+  fy: number,
+  financialYearEnd?: string
+): { fyStartDateISO: string; fyEndDateISO: string; periodLabel: string } {
+  const isJune = /june|jun|\b06\b/i.test(financialYearEnd || '');
+  if (isJune) {
+    const fyStartDateISO = `${fy - 1}-07-01`;
+    const fyEndDateISO = `${fy}-06-30`;
+    return {
+      fyStartDateISO,
+      fyEndDateISO,
+      periodLabel: `01.07.${fy - 1} – 30.06.${fy}`,
+    };
+  }
+  const fyStartDateISO = `${fy}-01-01`;
+  const fyEndDateISO = `${fy}-12-31`;
+  return {
+    fyStartDateISO,
+    fyEndDateISO,
+    periodLabel: `01.01.${fy} – 31.12.${fy}`,
+  };
+}
+
 /**
  * Determines which Financial Year a date belongs to based on the Entity Profile's
- * Financial Year End string (e.g. "31 December", "30 June", "31 March").
+ * Financial Year End string ("June 30" or "December 31", plus optional legacy March/Sept).
+ * For June 30: FY Y strictly covers (Y-1)-07-01 through Y-06-30.
+ * For December 31: FY Y strictly covers Y-01-01 through Y-12-31.
  */
-export function getFinancialYearForDate(dateISO: string, financialYearEnd = '31 December'): number {
-  const parts = dateISO.split('-').map(Number);
-  if (parts.length !== 3 || parts.some(isNaN)) return new Date().getFullYear();
-  const [yr, mo, dy] = parts;
+export function getFinancialYearForDate(dateISO: string, financialYearEnd = 'December 31'): number {
+  const m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec((dateISO || '').trim());
+  if (!m) return new Date().getFullYear();
+  const yr = Number(m[1]);
+  const mo = Number(m[2]);
+  const dy = Number(m[3]);
+  if (isNaN(yr) || isNaN(mo) || isNaN(dy)) return new Date().getFullYear();
 
-  const fyLower = (financialYearEnd || '31 December').toLowerCase();
+  const fyLower = (financialYearEnd || 'December 31').toLowerCase();
   let fyEndMonth = 12;
   let fyEndDay = 31;
 
-  if (fyLower.includes('june') || fyLower.includes('jun') || fyLower.includes('/06') || fyLower.includes('-06')) {
+  if (fyLower.includes('june') || fyLower.includes('jun') || fyLower.includes('/06') || fyLower.includes('-06') || /\b06\b/.test(fyLower)) {
     fyEndMonth = 6;
     fyEndDay = 30;
   } else if (fyLower.includes('march') || fyLower.includes('mar') || fyLower.includes('/03') || fyLower.includes('-03')) {
@@ -76,7 +109,7 @@ export function getFinancialYearForDate(dateISO: string, financialYearEnd = '31 
   }
 
   if (fyEndMonth === 12) return yr;
-  // If date falls after FY end month/day, it belongs to next fiscal year
+  // If date falls strictly after FY end month/day, it belongs to next fiscal year
   if (mo > fyEndMonth || (mo === fyEndMonth && dy > fyEndDay)) {
     return yr + 1;
   }
@@ -622,8 +655,18 @@ function buildSingleFacilitySchedule(
     if (!row.isDisbursement && row.isPreEffectiveDate && !includePreEffective) {
       continue;
     }
+    const isoDateOnly = (row.emiDateISO || '').trim().slice(0, 10);
+    const bounds = getPeriodBoundsForFY(row.financialYear, financialYearEnd);
+    if (isoDateOnly && /^\d{4}-\d{2}-\d{2}$/.test(isoDateOnly)) {
+      if (isoDateOnly < bounds.fyStartDateISO || isoDateOnly > bounds.fyEndDateISO) {
+        continue;
+      }
+    }
     const existing = byYear.get(row.financialYear) || {
       financialYear: row.financialYear,
+      fyStartDateISO: bounds.fyStartDateISO,
+      fyEndDateISO: bounds.fyEndDateISO,
+      periodLabel: bounds.periodLabel,
       installmentCount: 0,
       totalPrincipal: 0,
       totalProfit: 0,
@@ -678,12 +721,16 @@ function buildSingleFacilitySchedule(
       const firstYear = effectiveDateISO
         ? getFinancialYearForDate(effectiveDateISO, financialYearEnd)
         : normalizedRows[0]?.financialYear ?? new Date().getFullYear();
+      const firstBounds = getPeriodBoundsForFY(firstYear, financialYearEnd);
       const entry = byYear.get(firstYear);
       if (entry) {
         entry.disbursementAmount = disbAmt;
       } else {
         byYear.set(firstYear, {
           financialYear: firstYear,
+          fyStartDateISO: firstBounds.fyStartDateISO,
+          fyEndDateISO: firstBounds.fyEndDateISO,
+          periodLabel: firstBounds.periodLabel,
           installmentCount: 0,
           totalPrincipal: 0,
           totalProfit: 0,
@@ -927,8 +974,12 @@ export function rebuildScheduleSummaries(
         closingBalance = r2(closingBalance + (facClosingAtYear.get(fac.facilityId)?.get(yr) ?? 0));
       }
 
+      const yrBounds = getPeriodBoundsForFY(yr, financialYearEnd);
       consolidatedByYear.set(yr, {
         financialYear: yr,
+        fyStartDateISO: yrBounds.fyStartDateISO,
+        fyEndDateISO: yrBounds.fyEndDateISO,
+        periodLabel: yrBounds.periodLabel,
         installmentCount,
         totalPrincipal,
         totalProfit,
@@ -1046,6 +1097,25 @@ export function rebuildScheduleSummaries(
         }))
       );
 
+  const normalizedFyEnd = normalizeScheduleFyEnd(financialYearEnd);
+  const inHorizonSummaries = selectedModelYears.length > 0
+    ? annualSummaries.filter(s => selectedSet.has(s.financialYear))
+    : annualSummaries;
+  const outHorizonSummaries = selectedModelYears.length > 0
+    ? annualSummaries.filter(s => !selectedSet.has(s.financialYear))
+    : [];
+  const selectedHorizonTotals = {
+    principal: r2(inHorizonSummaries.reduce((s, a) => s + a.totalPrincipal, 0)),
+    profit: r2(inHorizonSummaries.reduce((s, a) => s + a.totalProfit, 0)),
+    debtService: r2(inHorizonSummaries.reduce((s, a) => s + a.totalDebtService, 0)),
+    installmentCount: inHorizonSummaries.reduce((s, a) => s + a.installmentCount, 0),
+    coveredYears: inHorizonSummaries.map(a => a.financialYear),
+    outOfHorizonYears: outHorizonSummaries.map(a => a.financialYear),
+    outOfHorizonRowCount: outHorizonSummaries.reduce((s, a) => s + a.installmentCount, 0),
+    outOfHorizonPrincipal: r2(outHorizonSummaries.reduce((s, a) => s + a.totalPrincipal, 0)),
+    outOfHorizonProfit: r2(outHorizonSummaries.reduce((s, a) => s + a.totalProfit, 0)),
+  };
+
   return {
     metadata: {
       ...metadata,
@@ -1081,6 +1151,8 @@ export function rebuildScheduleSummaries(
     grandTotalOverdueProfit,
     grandTotalDebtService,
     closingBalance: finalClosingBalance,
+    financialYearEnd: normalizedFyEnd,
+    selectedHorizonTotals,
     validationErrors,
     validationWarnings,
     isValid: validationErrors.length === 0 && allNormalizedRows.filter(r => !r.isDisbursement).length > 0,

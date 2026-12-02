@@ -2443,8 +2443,9 @@ function buildAnnualScheduleSummaryWorksheet(
   const r = STD_DATA_START_ROW;
   const rows: ExcelCellValue[][] = schedule.annualSummaries.map((s, idx) => {
     const rowNum = r + idx;
+    const pLabel = s.periodLabel || `${formatFyStartDateCode(s.financialYear, company.financialYearEnd)}–${formatFyEndDateCode(s.financialYear, company.financialYearEnd)}`;
     return [
-      `FY ${s.financialYear}`,
+      `FY ${s.financialYear} (${pLabel})`,
       s.installmentCount,
       nCell(s.totalPrincipal),
       nCell(s.totalProfit),
@@ -2476,7 +2477,7 @@ function buildAnnualScheduleSummaryWorksheet(
     rows
   );
   const ws = XLSX.utils.aoa_to_sheet(sheetData);
-  applyColumnWidths(ws, [16, 14, 18, 16, 18, 16, 16, 18, 18]);
+  applyColumnWidths(ws, [28, 14, 18, 16, 18, 16, 16, 18, 18]);
   styleSection76Sheet(ws, headers.length, { centerFirstCols: 2 });
   return ws;
 }
@@ -2551,13 +2552,13 @@ function buildLoanIntegrationAuditWorksheet(
     [],
     ['3. CONTINUOUS LONG-TERM LOAN ROLL-FORWARD LEDGER (BALANCE SHEET TIE-OUT)'],
     hasCapCols
-      ? ['Financial Year', 'Phase', 'Opening LT Loan', 'Additions / Borrowed', 'Capitalized Int.', 'Principal Repaid', 'Closing LT Loan', 'BS Long-Term Borrowings', 'Finance Cost', 'Continuity', 'Zero-Balance / Shortfall']
-      : ['Financial Year', 'Phase', 'Opening LT Loan', 'Additions / Borrowed', 'Principal Repaid', 'Closing LT Loan', 'BS Long-Term Borrowings', 'Finance Cost', 'Continuity', 'Zero-Balance / Shortfall'],
+      ? ['Financial Year & Period', 'Phase', 'Opening LT Loan', 'Additions / Borrowed', 'Capitalized Int.', 'Principal Repaid', 'Closing LT Loan', 'BS Long-Term Borrowings', 'Finance Cost', 'Continuity', 'Zero-Balance / Shortfall']
+      : ['Financial Year & Period', 'Phase', 'Opening LT Loan', 'Additions / Borrowed', 'Principal Repaid', 'Closing LT Loan', 'BS Long-Term Borrowings', 'Finance Cost', 'Continuity', 'Zero-Balance / Shortfall'],
     ...report.rollForwardYears.map((y, idx) => {
       const isTerminal = idx === report.rollForwardYears.length - 1;
       const unamortizedResidual = isTerminal && y.closingLongTermLoan > 0.05;
       const base = [
-        `FY ${y.year}`,
+        `FY ${y.year} (${y.fyStartDateISO} to ${y.fyEndDateISO})`,
         y.isProjected ? 'Projected' : 'Historical',
         nCell(y.openingLongTermLoan),
         nCell(y.additionalBorrowings),
@@ -2582,7 +2583,7 @@ function buildLoanIntegrationAuditWorksheet(
     ...report.checklist.map(c => [c.code, c.label, c.severity.toUpperCase(), c.detail]),
   ];
   const ws = XLSX.utils.aoa_to_sheet(rows);
-  applyColumnWidths(ws, hasCapCols ? [16, 38, 22, 22, 18, 18, 18, 22, 16, 14, 24] : [16, 38, 22, 22, 18, 18, 22, 16, 14, 24]);
+  applyColumnWidths(ws, hasCapCols ? [30, 38, 22, 22, 18, 18, 18, 22, 16, 14, 24] : [30, 38, 22, 22, 18, 18, 22, 16, 14, 24]);
   return ws;
 }
 
@@ -2639,10 +2640,10 @@ function buildLoanIntegrationDocxElements(
   elems.push(
     createDocxTable(
       hasCapCols
-        ? ['FY', 'Phase', 'Opening Loan', 'Additions', 'Cap. Int.', 'Principal Repaid', 'Closing Loan', 'BS Long-Term Loan', 'Finance Cost', 'Status']
-        : ['FY', 'Phase', 'Opening Loan', 'Additions', 'Principal Repaid', 'Closing Loan', 'BS Long-Term Loan', 'Finance Cost', 'Status'],
+        ? ['FY & Period', 'Phase', 'Opening Loan', 'Additions', 'Cap. Int.', 'Principal Repaid', 'Closing Loan', 'BS Long-Term Loan', 'Finance Cost', 'Status']
+        : ['FY & Period', 'Phase', 'Opening Loan', 'Additions', 'Principal Repaid', 'Closing Loan', 'BS Long-Term Loan', 'Finance Cost', 'Status'],
       report.rollForwardYears.map(y => [
-        String(y.year),
+        `${y.year} (${y.fyStartDateISO}..${y.fyEndDateISO})`,
         y.isProjected ? 'Projected' : 'Historical',
         y.openingLongTermLoan,
         y.additionalBorrowings,
@@ -2717,11 +2718,11 @@ function renderLoanIntegrationPdfPages(
   autoTable(doc, {
     head: [
       hasCapCols
-        ? ['FY', 'Phase', 'Opening Loan', 'Additions', 'Cap. Int.', 'Principal Repaid', 'Closing Loan', 'BS Long-Term Loan', 'Finance Cost', 'Status']
-        : ['FY', 'Phase', 'Opening Loan', 'Additions', 'Principal Repaid', 'Closing Loan', 'BS Long-Term Loan', 'Finance Cost', 'Status'],
+        ? ['FY & Period', 'Phase', 'Opening Loan', 'Additions', 'Cap. Int.', 'Principal Repaid', 'Closing Loan', 'BS Long-Term Loan', 'Finance Cost', 'Status']
+        : ['FY & Period', 'Phase', 'Opening Loan', 'Additions', 'Principal Repaid', 'Closing Loan', 'BS Long-Term Loan', 'Finance Cost', 'Status'],
     ],
     body: report.rollForwardYears.map(y => [
-      String(y.year),
+      `${y.year} (${y.fyStartDateISO}..${y.fyEndDateISO})`,
       y.isProjected ? 'Projected' : 'Historical',
       fmtExportNum(y.openingLongTermLoan),
       fmtExportNum(y.additionalBorrowings),

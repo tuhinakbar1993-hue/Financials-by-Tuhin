@@ -1,6 +1,6 @@
 import React from 'react';
 import { Sliders, TrendingUp, Calendar, Zap, Shield, RotateCcw } from 'lucide-react';
-import { ProjectionAssumptions } from '../types/financial';
+import { FinancialYearEndOption, ProjectionAssumptions } from '../types/financial';
 import { YearSelectorControl } from './YearSelectorControl';
 
 interface ProjectionEngineViewProps {
@@ -14,6 +14,7 @@ interface ProjectionEngineViewProps {
   onToggleProjectedYear?: (year: number) => void;
   onSetHistoricalYears?: (years: number[]) => void;
   onSetProjectedYears?: (years: number[]) => void;
+  financialYearEnd?: FinancialYearEndOption | string;
 }
 
 export const ProjectionEngineView: React.FC<ProjectionEngineViewProps> = ({
@@ -27,6 +28,7 @@ export const ProjectionEngineView: React.FC<ProjectionEngineViewProps> = ({
   onToggleProjectedYear,
   onSetHistoricalYears,
   onSetProjectedYears,
+  financialYearEnd,
 }) => {
   const handleChange = (field: keyof ProjectionAssumptions, val: number) => {
     onUpdateAssumptions({
@@ -86,6 +88,7 @@ export const ProjectionEngineView: React.FC<ProjectionEngineViewProps> = ({
           onToggleProjectedYear={onToggleProjectedYear}
           onSetHistoricalYears={onSetHistoricalYears}
           onSetProjectedYears={onSetProjectedYears}
+          financialYearEnd={financialYearEnd}
         />
       )}
 
