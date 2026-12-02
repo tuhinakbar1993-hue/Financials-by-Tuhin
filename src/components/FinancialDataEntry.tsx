@@ -15,6 +15,7 @@ import {
   X,
   ShieldCheck,
   AlertTriangle,
+  FileSpreadsheet,
 } from 'lucide-react';
 import {
   YearDataInput,
@@ -34,6 +35,8 @@ import {
   LoanIntegrationReport,
   LoanUserVerificationOverrides,
   AILoanAdjustmentResult,
+  UploadedExcelParsedWorkbook,
+  ExcelUploadSnapshot,
 } from '../types/financial';
 import {
   calculateFinancialRatios,
@@ -47,6 +50,12 @@ import {
 } from '../services/financialEngine';
 import { YearSelectorControl } from './YearSelectorControl';
 import { RepaymentScheduleStudio } from './RepaymentScheduleStudio';
+import { ExcelStatementsUploadStudio } from './ExcelStatementsUploadStudio';
+import {
+  ExcelPeriodSyncMode,
+  MetadataApplyFlags,
+  YearSelectionDecision,
+} from '../services/excelStatementImporter';
 
 interface FinancialDataEntryProps {
   yearsData: YearDataInput[];
@@ -113,6 +122,20 @@ interface FinancialDataEntryProps {
   aiPeriodAnalysisStatus?: string | null;
   aiPeriodAnalysisError?: string | null;
   onRetryAIPeriodAnalysis?: () => void;
+  parsedExcelWorkbook?: UploadedExcelParsedWorkbook | null;
+  onSetParsedExcelWorkbook?: (wb: UploadedExcelParsedWorkbook | null) => void;
+  excelUploadSnapshot?: ExcelUploadSnapshot | null;
+  isExcelStatementsApplied?: boolean;
+  onApplyUploadedExcelWorkbook?: (params: {
+    parsedWorkbook: UploadedExcelParsedWorkbook;
+    yearSelections: YearSelectionDecision[];
+    periodSyncMode: ExcelPeriodSyncMode;
+    metadataFlags: MetadataApplyFlags;
+  }) => Promise<void> | void;
+  onRevertExcelSnapshot?: () => void;
+  initialShowExcelUploadStudio?: boolean;
+  onOpenCompanyModal?: () => void;
+  onJumpToStatements?: () => void;
 }
 
 export const FinancialDataEntry: React.FC<FinancialDataEntryProps> = ({
@@ -168,12 +191,22 @@ export const FinancialDataEntry: React.FC<FinancialDataEntryProps> = ({
   aiPeriodAnalysisStatus = null,
   aiPeriodAnalysisError = null,
   onRetryAIPeriodAnalysis,
+  parsedExcelWorkbook = null,
+  onSetParsedExcelWorkbook,
+  excelUploadSnapshot = null,
+  isExcelStatementsApplied = false,
+  onApplyUploadedExcelWorkbook,
+  onRevertExcelSnapshot,
+  initialShowExcelUploadStudio = false,
+  onOpenCompanyModal = () => {},
+  onJumpToStatements = () => {},
 }) => {
   const [viewMode, setViewMode] = useState<'grid' | 'single'>('grid');
   const [selectedYear, setSelectedYear] = useState<number>(yearsData[0]?.year || 2023);
   const [showInterconnectionLogic, setShowInterconnectionLogic] = useState<boolean>(false);
   const [showAutoFillPanel, setShowAutoFillPanel] = useState<boolean>(true);
   const [showScheduleStudio, setShowScheduleStudio] = useState<boolean>(initialShowScheduleStudio);
+  const [showExcelUploadStudio, setShowExcelUploadStudio] = useState<boolean>(initialShowExcelUploadStudio);
   const [showYearSelector, setShowYearSelector] = useState<boolean>(false);
   const [activeModalDriver, setActiveModalDriver] = useState<PrimaryDriverKey | null>(null);
   const [activeNotification, setActiveNotification] = useState<string | null>(null);
@@ -187,14 +220,21 @@ export const FinancialDataEntry: React.FC<FinancialDataEntryProps> = ({
   }, [initialShowScheduleStudio]);
 
   useEffect(() => {
+    if (initialShowExcelUploadStudio) {
+      setShowExcelUploadStudio(true);
+    }
+  }, [initialShowExcelUploadStudio]);
+
+  useEffect(() => {
     if (caseResetKey > 0) {
       setCustomRates({});
       setCustomBaseValues({});
       setActiveNotification(null);
       setActiveModalDriver(null);
       setShowScheduleStudio(initialShowScheduleStudio);
+      setShowExcelUploadStudio(initialShowExcelUploadStudio);
     }
-  }, [caseResetKey, initialShowScheduleStudio]);
+  }, [caseResetKey, initialShowScheduleStudio, initialShowExcelUploadStudio]);
 
   // Independent base-year selections for each of the 6 drivers (initialized to 2024 or first year)
   const [selectedBaseYears, setSelectedBaseYears] = useState<Record<PrimaryDriverKey, number>>({
@@ -486,6 +526,24 @@ export const FinancialDataEntry: React.FC<FinancialDataEntryProps> = ({
               )}
             </button>
 
+            {/* Upload Financial Statements (Excel) Toggle */}
+            {onSetParsedExcelWorkbook && onApplyUploadedExcelWorkbook && onRevertExcelSnapshot && (
+              <button
+                type="button"
+                onClick={() => setShowExcelUploadStudio(!showExcelUploadStudio)}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-xl border transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                  showExcelUploadStudio
+                    ? 'bg-emerald-600 border-emerald-600 text-white shadow-sm'
+                    : isExcelStatementsApplied
+                    ? 'bg-emerald-50 border-emerald-400 text-emerald-800 hover:bg-emerald-100'
+                    : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50 hover:text-slate-900'
+                }`}
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                Upload Excel Statements{isExcelStatementsApplied ? ' (Active)' : ''}
+              </button>
+            )}
+
             {/* Repayment Schedule & DSCR Toggle */}
             {onSetParsedSchedule && onImplementRepaymentSchedule && onRevertScheduleSnapshot && (
               <button
@@ -574,6 +632,36 @@ export const FinancialDataEntry: React.FC<FinancialDataEntryProps> = ({
           onSetHistoricalYears={onSetHistoricalYears}
           onSetProjectedYears={onSetProjectedYears}
           financialYearEnd={companyProfile.financialYearEnd}
+        />
+      )}
+
+      {/* Excel Financial Statements Upload Studio */}
+      {showExcelUploadStudio && onSetParsedExcelWorkbook && onApplyUploadedExcelWorkbook && onRevertExcelSnapshot && (
+        <ExcelStatementsUploadStudio
+          companyProfile={companyProfile}
+          assumptions={assumptions}
+          parsedWorkbook={parsedExcelWorkbook}
+          onSetParsedWorkbook={onSetParsedExcelWorkbook}
+          excelUploadSnapshot={excelUploadSnapshot}
+          isExcelStatementsApplied={isExcelStatementsApplied}
+          onApplyUploadedWorkbook={async params => {
+            await onApplyUploadedExcelWorkbook(params);
+            setActiveNotification(
+              `AI verified and applied uploaded Excel statements verbatim from "${params.parsedWorkbook.sourceFileName}". Statements generated across Section 76, Previous, and Projected formats.`
+            );
+          }}
+          onRevertExcelSnapshot={() => {
+            onRevertExcelSnapshot();
+            setActiveNotification('Reverted all financial figures back to the pre-Excel-upload snapshot.');
+          }}
+          onOpenCompanyModal={onOpenCompanyModal}
+          onGoToStatements={onJumpToStatements}
+          selectedHistoricalYears={selectedHistoricalYears}
+          selectedProjectedYears={projYearsList}
+          onToggleHistoricalYear={onToggleHistoricalYear}
+          onToggleProjectedYear={onToggleProjectedYear}
+          onSetHistoricalYears={onSetHistoricalYears}
+          onSetProjectedYears={onSetProjectedYears}
         />
       )}
 

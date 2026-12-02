@@ -131,6 +131,9 @@ export interface YearDataInput {
   postEffectivePrincipalRepayment?: number;
   postEffectiveFinanceCost?: number;
   capitalizedInterest?: number;
+
+  // Uploaded Excel Financial Statement lock metadata
+  isUploadedExcelData?: boolean;
 }
 
 export interface FixedAssetCategory {
@@ -998,5 +1001,198 @@ export interface AILoanAdjustmentResult {
   validationWarnings?: string[];
 }
 
+// ---------------- EXCEL FINANCIAL STATEMENTS UPLOAD & IMPORT TYPES ---------------- //
+export interface ExcelWorkbookSheetPayload {
+  sheetName: string;
+  rowCount: number;
+  colCount: number;
+  rows: (string | number | null)[][];
+}
 
+export interface UploadedExcelExtractedCustomItem {
+  id: string;
+  statement: 'income' | 'balanceSheet' | 'cashFlow' | 'equity' | 'fixedAssets';
+  section: string;
+  label: string;
+  sign: 'positive' | 'negative';
+  valuesByYear: Record<number, number>;
+}
+
+export interface UploadedExcelExtractedYear {
+  year: number;
+  classification: 'previous' | 'projected';
+  columnHeaderRaw?: string;
+  income: Partial<Record<
+    | 'revenue'
+    | 'costOfSales'
+    | 'grossProfit'
+    | 'operatingExpenses'
+    | 'depreciationExpense'
+    | 'operatingProfit'
+    | 'interestIncome'
+    | 'financeCost'
+    | 'profitBeforeTax'
+    | 'taxExpense'
+    | 'netProfit',
+    number
+  >>;
+  previousOpexBreakdown?: Partial<Record<
+    | 'salaryAndAllowances'
+    | 'telephoneAndMobileBill'
+    | 'postageAndCourier'
+    | 'electricCharges'
+    | 'entertainment'
+    | 'printingAndStationery'
+    | 'generalExpenses'
+    | 'licenceAndRenewals'
+    | 'auditAndProfessionalFee'
+    | 'travellingAndConveyance'
+    | 'newspaperAndPeriodicals'
+    | 'sellingExp',
+    number
+  >>;
+  balanceSheet: Partial<Record<
+    | 'cashAndEquivalents'
+    | 'tradeReceivables'
+    | 'otherReceivables'
+    | 'closingInventory'
+    | 'otherCurrentAssets'
+    | 'totalCurrentAssets'
+    | 'propertyPlantEquipment'
+    | 'intangibleAssets'
+    | 'otherNonCurrentAssets'
+    | 'totalNonCurrentAssets'
+    | 'totalAssets'
+    | 'tradePayables'
+    | 'otherPayables'
+    | 'shortTermBorrowings'
+    | 'currentTaxPayable'
+    | 'totalCurrentLiabilities'
+    | 'longTermBorrowings'
+    | 'totalNonCurrentLiabilities'
+    | 'totalLiabilities'
+    | 'shareCapital'
+    | 'retainedEarnings'
+    | 'reserves'
+    | 'totalEquity'
+    | 'totalLiabilitiesAndEquity',
+    number
+  >>;
+  cashFlow: Partial<Record<
+    | 'profitBeforeTax'
+    | 'adjDepreciation'
+    | 'adjAmortization'
+    | 'adjFinanceCost'
+    | 'adjInterestIncome'
+    | 'adjLossGainDisposal'
+    | 'operatingProfitBeforeWC'
+    | 'changeInInventory'
+    | 'changeInReceivables'
+    | 'changeInOtherReceivables'
+    | 'changeInOtherCA'
+    | 'changeInPayables'
+    | 'changeInOtherPayables'
+    | 'cashGeneratedFromOperations'
+    | 'incomeTaxPaid'
+    | 'financeCostPaid'
+    | 'netCashFromOperating'
+    | 'purchasePPE'
+    | 'salePPE'
+    | 'purchaseIntangibles'
+    | 'interestReceived'
+    | 'dividendsReceived'
+    | 'netCashFromInvesting'
+    | 'financingProceedsShares'
+    | 'financingProceedsBorrowings'
+    | 'repaymentOfBorrowings'
+    | 'financingRepaymentBorrowings'
+    | 'financingDividendsPaid'
+    | 'directlyEnteredFinancingCashFlow'
+    | 'netCashFromFinancing'
+    | 'netChangeInCash'
+    | 'openingCash'
+    | 'closingCashCalculated'
+    | 'balanceSheetCash',
+    number
+  >>;
+  equity: Partial<Record<
+    | 'openingShareCapital'
+    | 'shareCapitalIssued'
+    | 'closingShareCapital'
+    | 'openingRetainedEarnings'
+    | 'netProfitForYear'
+    | 'dividendsPaid'
+    | 'closingRetainedEarnings'
+    | 'openingReserves'
+    | 'otherComprehensiveIncome'
+    | 'closingReserves'
+    | 'totalOpeningEquity'
+    | 'totalClosingEquity',
+    number
+  >>;
+  fixedAssets: Partial<Record<
+    | 'costOpening'
+    | 'additions'
+    | 'disposals'
+    | 'costClosing'
+    | 'depOpening'
+    | 'depCharge'
+    | 'depDisposals'
+    | 'depClosing'
+    | 'netBookValue'
+    | 'depRate',
+    number
+  >>;
+}
+
+export interface UploadedExcelParsedWorkbook {
+  sourceFileName: string;
+  uploadedAt: string;
+  modelUsed?: string;
+  fallbackUsed?: boolean;
+  sheetNames: string[];
+  detectedMetadata: {
+    companyName?: string;
+    registeredAddress?: string;
+    reportingCurrency?: CurrencySymbol;
+    reportingUnit?: MultiplierUnit;
+    financialYearEnd?: FinancialYearEndOption;
+    auditorName?: string;
+    notes?: string;
+  };
+  years: UploadedExcelExtractedYear[];
+  customItems: UploadedExcelExtractedCustomItem[];
+  warnings: string[];
+}
+
+export interface ExcelUploadSnapshot {
+  capturedAt: string;
+  historicalYearsStore: Record<number, YearDataInput>;
+  customProjectedOverrides: Record<number, YearDataInput>;
+  assumptions: ProjectionAssumptions;
+  cellOverrides: StatementCellOverrides;
+  labelOverrides: StatementLabelOverrides;
+  statementConfig: StatementConfigItem[];
+  companyProfile: CompanyProfile;
+  inputMode: InputMode;
+  noteEdits?: Record<number, { title?: string; textDescription?: string }>;
+}
+
+export interface AIUploadedReportGenerationResult {
+  generatedAt: string;
+  modelUsed: string;
+  fallbackUsed: boolean;
+  executiveSummary: string;
+  recommendedFormatMode: StatementFormatMode;
+  reconciliationFindings: string[];
+  noteNarratives: {
+    note1CorporateInfo?: string;
+    note2BasisOfPreparation?: string;
+  };
+  customItemSectionOverrides?: Array<{
+    id: string;
+    statement: 'income' | 'balanceSheet' | 'cashFlow' | 'equity' | 'fixedAssets';
+    section: string;
+  }>;
+}
 

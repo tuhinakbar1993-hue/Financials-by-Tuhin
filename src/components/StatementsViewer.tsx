@@ -20,8 +20,11 @@ import {
   Square,
   BookmarkCheck,
   Check,
+  Sparkles,
+  X,
 } from 'lucide-react';
 import {
+  AIUploadedReportGenerationResult,
   CompanyProfile,
   IncomeStatementYear,
   BalanceSheetYear,
@@ -124,6 +127,10 @@ interface StatementsViewerProps {
   parsedSchedule?: ParsedRepaymentSchedule | null;
   loanIntegrationReport?: LoanIntegrationReport;
   onJumpToRepaymentSchedule?: () => void;
+  onJumpToExcelUpload?: () => void;
+  isExcelStatementsApplied?: boolean;
+  aiExcelReportResult?: AIUploadedReportGenerationResult | null;
+  onDismissAIExcelReport?: () => void;
   onChangeFinancialYearEnd?: (fyEnd: FinancialYearEndOption) => void;
 }
 
@@ -170,6 +177,10 @@ export const StatementsViewer: React.FC<StatementsViewerProps> = ({
   parsedSchedule = null,
   loanIntegrationReport,
   onJumpToRepaymentSchedule,
+  onJumpToExcelUpload,
+  isExcelStatementsApplied = false,
+  aiExcelReportResult = null,
+  onDismissAIExcelReport,
   onChangeFinancialYearEnd,
 }) => {
   const [savedDefaultFeedback, setSavedDefaultFeedback] = useState<boolean>(false);
@@ -821,6 +832,22 @@ export const StatementsViewer: React.FC<StatementsViewerProps> = ({
                 })}
               </div>
             )}
+            {onJumpToExcelUpload && (
+              <button
+                type="button"
+                onClick={onJumpToExcelUpload}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                  isExcelStatementsApplied
+                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600 shadow-sm'
+                    : 'bg-white hover:bg-emerald-50 text-emerald-700 border-slate-300 hover:border-emerald-400'
+                }`}
+                title="Upload existing financial statements in Excel (.xlsx, .xls, .csv)"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>{isExcelStatementsApplied ? 'Excel Statements Active' : 'Upload Excel Statements'}</span>
+                <ArrowUpRight className="w-3 h-3" />
+              </button>
+            )}
             {onJumpToRepaymentSchedule && (
               <button
                 type="button"
@@ -1035,6 +1062,44 @@ export const StatementsViewer: React.FC<StatementsViewerProps> = ({
             Fixed Inputs Preserved: Sales · Inventory · Finance Cost · NPAT · Borrowings Repay · Gross FA
           </span>
         </div>
+
+        {/* AI Uploaded Statements Report Verification Banner */}
+        {isExcelStatementsApplied && aiExcelReportResult && (
+          <div className="mt-1 p-3.5 rounded-xl border border-emerald-300 bg-emerald-50/85 space-y-2">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="flex items-start gap-2.5 text-xs text-emerald-950">
+                <Sparkles className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <div className="font-bold flex flex-wrap items-center gap-2">
+                    <span>AI Verified Financial Statements Active (Exact Uploaded Excel Data)</span>
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white border border-emerald-200 text-emerald-800">
+                      {aiExcelReportResult.modelUsed}
+                      {aiExcelReportResult.fallbackUsed ? ' (fallback)' : ''}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-emerald-900">{aiExcelReportResult.executiveSummary}</p>
+                  {aiExcelReportResult.reconciliationFindings.length > 0 && (
+                    <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-emerald-800">
+                      {aiExcelReportResult.reconciliationFindings.map((finding, idx) => (
+                        <li key={idx}>{finding}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+              {onDismissAIExcelReport && (
+                <button
+                  type="button"
+                  onClick={onDismissAIExcelReport}
+                  className="p-1 rounded-lg text-emerald-700 hover:bg-emerald-100 transition-colors"
+                  title="Dismiss verification banner"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Always-Accessible Quick Separate Downloads Strip (Previous Comparative Sets & Projected All-Years) */}
         <div className="pt-3 border-t border-slate-200/80 grid grid-cols-1 xl:grid-cols-2 gap-3">

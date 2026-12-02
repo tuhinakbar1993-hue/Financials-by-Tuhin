@@ -2346,16 +2346,37 @@ export function calculateScheduleOfFixedAssets(
 
   inputs.forEach((input, index) => {
     const isFirst = index === 0;
-    const closingCost = input.fixedAssetsGross; // STRICTLY FIXED USER INPUT
-    const openingCost = isFirst
-      ? Math.max(0, closingCost - input.fixedAssetsAdditions + input.fixedAssetsDisposals)
-      : prevBaseClosingCost;
+    const ovTotalCostOpen = getCellOverride(cellOverrides, 'fa_total', 'costOpening', input.year);
+    const ovTotalAdd = getCellOverride(cellOverrides, 'fa_total', 'additions', input.year);
+    const ovTotalDisp = getCellOverride(cellOverrides, 'fa_total', 'disposals', input.year);
+    const ovTotalCostClose = getCellOverride(cellOverrides, 'fa_total', 'costClosing', input.year);
+    const ovTotalDepOpen = getCellOverride(cellOverrides, 'fa_total', 'depOpening', input.year);
+    const ovTotalDepCharge = getCellOverride(cellOverrides, 'fa_total', 'depCharge', input.year);
+    const ovTotalDepDisp = getCellOverride(cellOverrides, 'fa_total', 'depDisposals', input.year);
+    const ovTotalDepClose = getCellOverride(cellOverrides, 'fa_total', 'depClosing', input.year);
+    const ovTotalNBV = getCellOverride(cellOverrides, 'fa_total', 'netBookValue', input.year);
+    const hasExactFAOverride =
+      ovTotalCostOpen !== undefined ||
+      ovTotalAdd !== undefined ||
+      ovTotalDisp !== undefined ||
+      ovTotalCostClose !== undefined ||
+      ovTotalDepOpen !== undefined ||
+      ovTotalDepCharge !== undefined ||
+      ovTotalDepDisp !== undefined ||
+      ovTotalDepClose !== undefined ||
+      ovTotalNBV !== undefined;
 
-    let additions = input.fixedAssetsAdditions;
-    let disposals = input.fixedAssetsDisposals;
+    const closingCost = ovTotalCostClose ?? input.fixedAssetsGross; // STRICTLY FIXED USER INPUT OR UPLOADED OVERRIDE
+    let additions = ovTotalAdd ?? input.fixedAssetsAdditions;
+    let disposals = ovTotalDisp ?? input.fixedAssetsDisposals;
+    const openingCost =
+      ovTotalCostOpen ??
+      (isFirst
+        ? Math.max(0, closingCost - additions + disposals)
+        : prevBaseClosingCost);
 
-    // Ensure openingCost + additions - disposals === closingCost (user's fixedAssetsGross)
-    if (!isFirst) {
+    // Ensure openingCost + additions - disposals === closingCost (unless explicit uploaded overrides specify raw components)
+    if (!isFirst && !hasExactFAOverride) {
       const expectedClosing = openingCost + additions - disposals;
       if (expectedClosing !== closingCost) {
         if (closingCost >= openingCost - disposals) {
@@ -2367,11 +2388,14 @@ export function calculateScheduleOfFixedAssets(
       }
     }
 
-    const openingDep = isFirst ? baseAccumDep : prevBaseClosingDep;
-    const depCharge = Math.round(((openingCost + closingCost) / 2) * (input.depreciationRate / 100));
-    const depDisposals = Math.round(disposals * computeDepDisposalsRatio(input.year, input.isProjected));
-    const closingDep = Math.max(0, openingDep + depCharge - depDisposals);
-    const netBookValue = Math.max(0, closingCost - closingDep);
+    const openingDep = ovTotalDepOpen ?? (isFirst ? baseAccumDep : prevBaseClosingDep);
+    const depCharge =
+      ovTotalDepCharge ?? Math.round(((openingCost + closingCost) / 2) * (input.depreciationRate / 100));
+    const depDisposals =
+      ovTotalDepDisp ?? Math.round(disposals * computeDepDisposalsRatio(input.year, input.isProjected));
+    const closingDep =
+      ovTotalDepClose ?? Math.max(0, openingDep + depCharge - depDisposals);
+    const netBookValue = ovTotalNBV ?? Math.max(0, r2(closingCost - closingDep));
 
     prevBaseClosingCost = closingCost;
     prevBaseClosingDep = closingDep;
@@ -2610,7 +2634,10 @@ export function calculateScheduleOfFixedAssets(
       visibleStandardCategories.length !== processedCategories.length || customFACategories.length > 0;
     const activeCategories = [...visibleStandardCategories, ...customFACategories];
 
-    if (!allHiddenOrCustom && !hasCategoryOverride) {
+    const sum = (fn: (c: FixedAssetCategory) => number) =>
+      r2(activeCategories.reduce((acc, c) => acc + fn(c), 0));
+
+    if ((!allHiddenOrCustom && !hasCategoryOverride) || hasExactFAOverride) {
       result.push({
         year: input.year,
         isProjected: input.isProjected,
@@ -2627,8 +2654,6 @@ export function calculateScheduleOfFixedAssets(
         totalNetBookValue: netBookValue,
       });
     } else {
-      const sum = (fn: (c: FixedAssetCategory) => number) =>
-        r2(activeCategories.reduce((acc, c) => acc + fn(c), 0));
       result.push({
         year: input.year,
         isProjected: input.isProjected,
@@ -2784,10 +2809,11 @@ export function calculateIncomeStatement(
       : 0;
     const grossProfit =
       getCellOverride(cellOverrides, 'income', 'grossProfit', input.year) ?? r2(revenue - costOfSales);
-    const baseOpexPart = isConfigElementVisible(configMap, 'inc_operatingExpenses')
-      ? getCellOverride(cellOverrides, 'income', 'operatingExpenses', input.year) ?? baseOperatingExpenses
-      : 0;
-    const operatingExpenses = r2(baseOpexPart - customOpExp);
+    const ovOpex = getCellOverride(cellOverrides, 'income', 'operatingExpenses', input.year);
+    const operatingExpenses =
+      isConfigElementVisible(configMap, 'inc_operatingExpenses') && ovOpex !== undefined
+        ? ovOpex
+        : r2((isConfigElementVisible(configMap, 'inc_operatingExpenses') ? baseOperatingExpenses : 0) - customOpExp);
     const depreciationExpense = isConfigElementVisible(configMap, 'inc_depreciationExpense')
       ? getCellOverride(cellOverrides, 'income', 'depreciationExpense', input.year) ?? activeFADep
       : 0;
@@ -3087,10 +3113,13 @@ export function calculateCashFlowStatement(
     const financingProceedsShares = vis('cf_shares_issue')
       ? getCellOverride(cellOverrides, 'cf', 'financingProceedsShares', input.year) ?? fullShares
       : 0;
-    const financingProceedsBorrowings = isFirstProjectedYear
-      ? 0
-      : vis('cf_borrow_proceeds')
-      ? getCellOverride(cellOverrides, 'cf', 'financingProceedsBorrowings', input.year) ?? fullBorrowProc
+    const ovBorrowProc = getCellOverride(cellOverrides, 'cf', 'financingProceedsBorrowings', input.year);
+    const financingProceedsBorrowings = vis('cf_borrow_proceeds')
+      ? ovBorrowProc !== undefined
+        ? ovBorrowProc
+        : isFirstProjectedYear
+        ? 0
+        : fullBorrowProc
       : 0;
     const ovRepayPos = getCellOverride(cellOverrides, 'cf', 'repaymentOfBorrowings', input.year);
     const ovRepayNeg = getCellOverride(cellOverrides, 'cf', 'financingRepaymentBorrowings', input.year);
@@ -3133,8 +3162,7 @@ export function calculateCashFlowStatement(
       ovRepayPos === undefined &&
       ovRepayNeg === undefined &&
       getCellOverride(cellOverrides, 'cf', 'financingProceedsShares', input.year) === undefined &&
-      (isFirstProjectedYear ||
-        getCellOverride(cellOverrides, 'cf', 'financingProceedsBorrowings', input.year) === undefined) &&
+      ovBorrowProc === undefined &&
       getCellOverride(cellOverrides, 'cf', 'financingDividendsPaid', input.year) === undefined &&
       customFinancing === 0;
 
@@ -3262,7 +3290,9 @@ export function calculateEquityStatement(
       ? getCellOverride(cellOverrides, 'eq', 'shareCapitalIssued', input.year) ??
         (input.financingProceedsShares || 0)
       : 0;
-    const closingShareCapital = r2(openingShareCapital + shareCapitalIssued);
+    const closingShareCapital =
+      getCellOverride(cellOverrides, 'eq', 'closingShareCapital', input.year) ??
+      r2(openingShareCapital + shareCapitalIssued);
 
     const isZeroFirst =
       isFirst &&
@@ -3281,7 +3311,9 @@ export function calculateEquityStatement(
     const dividendsPaid = vis('eq_dividendsPaid')
       ? getCellOverride(cellOverrides, 'eq', 'dividendsPaid', input.year) ?? input.dividendsPaid
       : 0;
-    const closingRetainedEarnings = r2(openingRetainedEarnings + netProfitForYear - dividendsPaid);
+    const closingRetainedEarnings =
+      getCellOverride(cellOverrides, 'eq', 'closingRetainedEarnings', input.year) ??
+      r2(openingRetainedEarnings + netProfitForYear - dividendsPaid);
 
     const openingReserves = vis('eq_openingReserves')
       ? getCellOverride(cellOverrides, 'eq', 'openingReserves', input.year) ??
@@ -3290,13 +3322,17 @@ export function calculateEquityStatement(
     const otherComprehensiveIncome = vis('eq_otherComprehensiveIncome')
       ? getCellOverride(cellOverrides, 'eq', 'otherComprehensiveIncome', input.year) ?? 0
       : 0;
-    const closingReserves = r2(openingReserves + otherComprehensiveIncome);
+    const closingReserves =
+      getCellOverride(cellOverrides, 'eq', 'closingReserves', input.year) ??
+      r2(openingReserves + otherComprehensiveIncome);
 
     const customEquity = getVisibleCustomItemsSum(options?.statementConfig, 'equity', input.year);
-    const totalOpeningEquity = r2(openingShareCapital + openingRetainedEarnings + openingReserves);
-    const totalClosingEquity = r2(
-      closingShareCapital + closingRetainedEarnings + closingReserves + customEquity
-    );
+    const totalOpeningEquity =
+      getCellOverride(cellOverrides, 'eq', 'totalOpeningEquity', input.year) ??
+      r2(openingShareCapital + openingRetainedEarnings + openingReserves);
+    const totalClosingEquity =
+      getCellOverride(cellOverrides, 'eq', 'totalClosingEquity', input.year) ??
+      r2(closingShareCapital + closingRetainedEarnings + closingReserves + customEquity);
 
     result.push({
       year: input.year,
@@ -3398,14 +3434,16 @@ export function calculateBalanceSheet(
       input.year,
       'Current Assets'
     );
-    const totalCurrentAssets = r2(
-      cashAndEquivalents +
-        tradeReceivables +
-        otherReceivables +
-        closingInventory +
-        otherCurrentAssets +
-        customCurrentAssets
-    );
+    const totalCurrentAssets =
+      getCellOverride(cellOverrides, 'bs', 'totalCurrentAssets', input.year) ??
+      r2(
+        cashAndEquivalents +
+          tradeReceivables +
+          otherReceivables +
+          closingInventory +
+          otherCurrentAssets +
+          customCurrentAssets
+      );
 
     const propertyPlantEquipment = vis('bs_propertyPlantEquipment')
       ? getCellOverride(cellOverrides, 'bs', 'propertyPlantEquipment', input.year) ?? fixedAssets.totalNetBookValue
@@ -3422,10 +3460,12 @@ export function calculateBalanceSheet(
       input.year,
       'Non-Current Assets'
     );
-    const totalNonCurrentAssets = r2(
-      propertyPlantEquipment + intangibleAssets + otherNonCurrentAssets + customNonCurrentAssets
-    );
-    const totalAssets = r2(totalCurrentAssets + totalNonCurrentAssets);
+    const totalNonCurrentAssets =
+      getCellOverride(cellOverrides, 'bs', 'totalNonCurrentAssets', input.year) ??
+      r2(propertyPlantEquipment + intangibleAssets + otherNonCurrentAssets + customNonCurrentAssets);
+    const totalAssets =
+      getCellOverride(cellOverrides, 'bs', 'totalAssets', input.year) ??
+      r2(totalCurrentAssets + totalNonCurrentAssets);
 
     const tradePayables = vis('bs_tradePayables')
       ? getCellOverride(cellOverrides, 'bs', 'tradePayables', input.year) ?? input.tradePayables
@@ -3445,9 +3485,9 @@ export function calculateBalanceSheet(
       input.year,
       'Current Liabilities'
     );
-    const totalCurrentLiabilities = r2(
-      tradePayables + otherPayables + shortTermBorrowings + currentTaxPayable + customCurrentLiab
-    );
+    const totalCurrentLiabilities =
+      getCellOverride(cellOverrides, 'bs', 'totalCurrentLiabilities', input.year) ??
+      r2(tradePayables + otherPayables + shortTermBorrowings + currentTaxPayable + customCurrentLiab);
 
     const legacyOtherNclOverride = getCellOverride(cellOverrides, 'bs', 'otherNonCurrentLiabilities', input.year);
     const transferredNonCurrentLiab = legacyOtherNclOverride ?? reclassifiedNonCurrentLiab;
@@ -3461,11 +3501,13 @@ export function calculateBalanceSheet(
       input.year,
       'Non-Current Liabilities'
     );
-    const totalNonCurrentLiabilities = r2(
-      longTermBorrowings + customNonCurrentLiab
-    );
+    const totalNonCurrentLiabilities =
+      getCellOverride(cellOverrides, 'bs', 'totalNonCurrentLiabilities', input.year) ??
+      r2(longTermBorrowings + customNonCurrentLiab);
 
-    const totalLiabilities = r2(totalCurrentLiabilities + totalNonCurrentLiabilities);
+    const totalLiabilities =
+      getCellOverride(cellOverrides, 'bs', 'totalLiabilities', input.year) ??
+      r2(totalCurrentLiabilities + totalNonCurrentLiabilities);
 
     const shareCapital = vis('bs_shareCapital')
       ? getCellOverride(cellOverrides, 'bs', 'shareCapital', input.year) ?? equity.closingShareCapital
@@ -3493,11 +3535,13 @@ export function calculateBalanceSheet(
       'equity',
       input.year
     );
-    const totalEquity = r2(
-      shareCapital + retainedEarnings + reserves + customEquityBS + customUnscopedBS + customEquityStmt
-    );
+    const totalEquity =
+      getCellOverride(cellOverrides, 'bs', 'totalEquity', input.year) ??
+      r2(shareCapital + retainedEarnings + reserves + customEquityBS + customUnscopedBS + customEquityStmt);
 
-    const totalLiabilitiesAndEquity = r2(totalLiabilities + totalEquity);
+    const totalLiabilitiesAndEquity =
+      getCellOverride(cellOverrides, 'bs', 'totalLiabilitiesAndEquity', input.year) ??
+      r2(totalLiabilities + totalEquity);
     const balanceCheck = r2(totalAssets - totalLiabilitiesAndEquity);
 
     return {
@@ -4218,6 +4262,7 @@ export function buildPreviousFormatData(
     .map((inp, idx) => ({ inp, idx }))
     .filter(item => !item.inp.isProjected);
   const configMap = buildConfigVisibilityMap(options?.statementConfig);
+  const cellOverrides = options?.cellOverrides;
   const vis = (id: string) => isConfigElementVisible(configMap, id);
 
   const prevResults: import('../types/financial').PreviousFormatYearData[] = [];
@@ -4244,9 +4289,33 @@ export function buildPreviousFormatData(
     const depreciation = inc.depreciationExpense;
     const customOpRev = getVisibleCustomItemsSum(options?.statementConfig, 'income', inp.year, 'Revenue & Gross Margin');
     const customOpExp = getVisibleCustomItemsSum(options?.statementConfig, 'income', inp.year, 'Operating Expenses');
-    const nonDepOpEx = vis('inc_operatingExpenses') ? Math.max(0, r2(inc.operatingExpenses + customOpExp)) : 0;
+    const hasExplicitOpexOverride = getCellOverride(cellOverrides, 'income', 'operatingExpenses', inp.year) !== undefined;
+    const nonDepOpEx = vis('inc_operatingExpenses')
+      ? hasExplicitOpexOverride
+        ? Math.max(0, inc.operatingExpenses)
+        : Math.max(0, r2(inc.operatingExpenses + customOpExp))
+      : 0;
 
-    // Allocate non-depreciation Operating Expenses with realistic non-uniform annual cost shares across all 12 lines
+    // Allocate non-depreciation Operating Expenses unless explicit Excel breakdown or uploaded total is used
+    const prevOpexFields = [
+      'salaryAndAllowances',
+      'telephoneAndMobileBill',
+      'postageAndCourier',
+      'electricCharges',
+      'entertainment',
+      'printingAndStationery',
+      'generalExpenses',
+      'licenceAndRenewals',
+      'auditAndProfessionalFee',
+      'travellingAndConveyance',
+      'newspaperAndPeriodicals',
+      'sellingExp',
+    ] as const;
+    const hasUploadedPrevOpexMode =
+      Boolean(inp.isUploadedExcelData) ||
+      getCellOverride(cellOverrides, 'prev', 'hasOpexBreakdown', inp.year) === 1 ||
+      prevOpexFields.some(f => getCellOverride(cellOverrides, 'prev', f, inp.year) !== undefined);
+
     const baseWeights = [
       0.281, // Salary & Allowances
       0.018, // Telephone & Mobile Bill
@@ -4261,16 +4330,20 @@ export function buildPreviousFormatData(
       0.002, // News Paper & Periodicals
       0.475, // Selling Exp. (residual)
     ];
-    const expenseSplit = splitTotalNonUniform(
-      nonDepOpEx,
-      inp.year,
-      140,
-      baseWeights,
-      [0.024, 0.004, 0.0008, 0.0055, 0.0065, 0.0028, 0.012, 0.0028, 0.0009, 0.0068, 0.0007, 0.025],
-      prevExpenseSplit,
-      1.35
-    );
-    prevExpenseSplit = expenseSplit;
+    const expenseSplit = hasUploadedPrevOpexMode
+      ? prevOpexFields.map(f => getCellOverride(cellOverrides, 'prev', f, inp.year) ?? 0)
+      : splitTotalNonUniform(
+          nonDepOpEx,
+          inp.year,
+          140,
+          baseWeights,
+          [0.024, 0.004, 0.0008, 0.0055, 0.0065, 0.0028, 0.012, 0.0028, 0.0009, 0.0068, 0.0007, 0.025],
+          prevExpenseSplit,
+          1.35
+        );
+    if (!hasUploadedPrevOpexMode) {
+      prevExpenseSplit = expenseSplit;
+    }
     const salaryAndAllowances = expenseSplit[0];
     const telephoneAndMobileBill = expenseSplit[1];
     const postageAndCourier = expenseSplit[2];
@@ -4294,9 +4367,19 @@ export function buildPreviousFormatData(
       auditAndProfessionalFee +
       travellingAndConveyance +
       newspaperAndPeriodicals;
-    const sellingExp = Math.max(0, r2(nonDepOpEx - partialSum));
-    const adminAndSellingTotal = r2(partialSum + sellingExp - customOpExp + depreciation);
-    const netOperatingProfit = r2(grossProfit - adminAndSellingTotal);
+    const ovSelling = getCellOverride(cellOverrides, 'prev', 'sellingExp', inp.year);
+    const sellingExp = hasUploadedPrevOpexMode
+      ? (ovSelling ?? 0)
+      : Math.max(0, r2(nonDepOpEx - partialSum));
+    const ovAdminAndSellingTotal = getCellOverride(cellOverrides, 'prev', 'adminAndSellingTotal', inp.year);
+    const adminAndSellingTotal =
+      ovAdminAndSellingTotal ??
+      (hasExplicitOpexOverride
+        ? r2(inc.operatingExpenses + depreciation)
+        : r2(partialSum + sellingExp - customOpExp + depreciation));
+    const netOperatingProfit =
+      getCellOverride(cellOverrides, 'income', 'operatingProfit', inp.year) ??
+      r2(grossProfit - adminAndSellingTotal);
     const otherIncome = inc.interestIncome;
     const operatingSubtotal = r2(netOperatingProfit + otherIncome);
     const incomeTaxProvision = inc.taxExpense;
@@ -4320,42 +4403,76 @@ export function buildPreviousFormatData(
     const advancesDepositsPrepayments = r2(otherReceivablesOnly + otherCurrentAssets);
     const billsReceivable = bs.tradeReceivables;
     const cashAndCashEquivalents = bs.cashAndEquivalents;
-    const totalCurrentAssets = r2(
-      advancesDepositsPrepayments + stockAndStores + billsReceivable + cashAndCashEquivalents + customCurrentAssetsBS
-    );
-    const totalAssetsTaka = r2(
-      fixedAssetsWDV + intangibleAssets + otherNonCurrentAssets + customNonCurrentAssetsBS + totalCurrentAssets
-    );
+    const totalCurrentAssets = bs.totalCurrentAssets;
+    const totalAssetsTaka = bs.totalAssets;
 
     const forExpenses = bs.otherPayables;
     const accountsPayable = bs.tradePayables;
     const shortTermLoan = bs.shortTermBorrowings;
     const longTermLoan = bs.longTermBorrowings;
     const provisionForTaxation = bs.currentTaxPayable;
-    const totalCurrentLiabilities = r2(
-      forExpenses + accountsPayable + shortTermLoan + provisionForTaxation + customCurrentLiabBS
-    );
-    const totalNonCurrentLiab = r2(longTermLoan + customNonCurrentLiabBS);
+    const totalCurrentLiabilities = bs.totalCurrentLiabilities;
+    const totalNonCurrentLiab = bs.totalNonCurrentLiabilities;
 
-    const capitalAfterDrawings = r2(totalAssetsTaka - totalCurrentLiabilities - totalNonCurrentLiab - totalEquityExtras);
-    const drawings = eq.dividendsPaid;
+    const hasExplicitEqOrUpload =
+      Boolean(inp.isUploadedExcelData) ||
+      getCellOverride(cellOverrides, 'eq', 'closingShareCapital', inp.year) !== undefined ||
+      getCellOverride(cellOverrides, 'eq', 'closingRetainedEarnings', inp.year) !== undefined ||
+      getCellOverride(cellOverrides, 'bs', 'shareCapital', inp.year) !== undefined ||
+      getCellOverride(cellOverrides, 'bs', 'retainedEarnings', inp.year) !== undefined ||
+      getCellOverride(cellOverrides, 'bs', 'totalEquity', inp.year) !== undefined;
+    const capitalAfterDrawings =
+      getCellOverride(cellOverrides, 'prev', 'capitalAfterDrawings', inp.year) ??
+      (hasExplicitEqOrUpload
+        ? r2(bs.totalEquity - totalEquityExtras)
+        : r2(totalAssetsTaka - totalCurrentLiabilities - totalNonCurrentLiab - totalEquityExtras));
+    const drawings =
+      getCellOverride(cellOverrides, 'prev', 'drawings', inp.year) ?? eq.dividendsPaid;
     const capitalSubtotal = r2(capitalAfterDrawings + drawings);
-    const openingCapital = r2(capitalSubtotal - netProfitAfterIncomeTax);
+    const openingCapital =
+      getCellOverride(cellOverrides, 'prev', 'openingCapital', inp.year) ??
+      (hasExplicitEqOrUpload
+        ? r2(eq.openingShareCapital + eq.openingRetainedEarnings + eq.openingReserves)
+        : r2(capitalSubtotal - netProfitAfterIncomeTax));
 
-    // Cash Flow exact structure matching Previous Financials PDF & exact ending cash
+    // Cash Flow exact structure matching Previous Financials PDF & exact ending cash (preserving uploaded Excel CF data without fabricating plugs)
     const prevBS = hIdx > 0 ? prevResults[hIdx - 1] : null;
-    const cfNetIncome = vis('cf_pbt') ? netProfitAfterIncomeTax : 0;
-    const cfDepreciation = vis('cf_dep') ? depreciation : 0;
+    const hasUploadedCF =
+      getCellOverride(cellOverrides, 'cf', 'profitBeforeTax', inp.year) !== undefined ||
+      getCellOverride(cellOverrides, 'cf', 'netCashFromOperating', inp.year) !== undefined ||
+      getCellOverride(cellOverrides, 'cf', 'netCashFromInvesting', inp.year) !== undefined ||
+      getCellOverride(cellOverrides, 'cf', 'netCashFromFinancing', inp.year) !== undefined ||
+      getCellOverride(cellOverrides, 'cf', 'closingCashCalculated', inp.year) !== undefined ||
+      getCellOverride(cellOverrides, 'prev', 'cfNetIncome', inp.year) !== undefined;
+
+    const cfNetIncome = hasUploadedCF
+      ? getCellOverride(cellOverrides, 'prev', 'cfNetIncome', inp.year) ?? cf.profitBeforeTax
+      : vis('cf_pbt')
+      ? netProfitAfterIncomeTax
+      : 0;
+    const cfDepreciation = vis('cf_dep')
+      ? hasUploadedCF
+        ? cf.adjDepreciation
+        : depreciation
+      : 0;
     const cfAmortization = vis('cf_amort') && vis('bs_intangibleAssets') ? cf.adjAmortization : 0;
     const nonCashCA = r2(advancesDepositsPrepayments + stockAndStores + billsReceivable + customCurrentAssetsBS);
     const prevNonCashCA = prevBS
       ? r2(prevBS.advancesDepositsPrepayments + prevBS.stockAndStores + prevBS.billsReceivable)
       : Math.round(nonCashCA * 0.92);
-    const cfChangeInCurrentAssets = vis('cf_wc_receivables') ? r2(-(nonCashCA - prevNonCashCA)) : 0;
-    const cfChangeInCWIP = 0;
+    const cfChangeInCurrentAssets = hasUploadedCF
+      ? getCellOverride(cellOverrides, 'prev', 'cfChangeInCurrentAssets', inp.year) ??
+        r2(cf.changeInInventory + cf.changeInReceivables + cf.changeInOtherReceivables + (cf.changeInOtherCA ?? 0))
+      : vis('cf_wc_receivables')
+      ? r2(-(nonCashCA - prevNonCashCA))
+      : 0;
+    const cfChangeInCWIP = getCellOverride(cellOverrides, 'prev', 'cfChangeInCWIP', inp.year) ?? 0;
 
     // Working capital liabilities + Short Term Loan changes
-    const cfChangeInCurrentLiabilities = vis('cf_wc_payables')
+    const cfChangeInCurrentLiabilities = hasUploadedCF
+      ? getCellOverride(cellOverrides, 'prev', 'cfChangeInCurrentLiabilities', inp.year) ??
+        r2(cf.changeInPayables + cf.changeInOtherPayables)
+      : vis('cf_wc_payables')
       ? prevBS
         ? r2(totalCurrentLiabilities - prevBS.totalCurrentLiabilities)
         : Math.round(totalCurrentLiabilities * 0.05)
@@ -4366,32 +4483,62 @@ export function buildPreviousFormatData(
     );
     const customCfInv = getVisibleCustomItemsSum(options?.statementConfig, 'cashFlow', inp.year, 'Investing Activities');
     const customCfFin = getVisibleCustomItemsSum(options?.statementConfig, 'cashFlow', inp.year, 'Financing Activities');
-    const cfNetCashOperating = r2(
-      cfNetIncome + cfDepreciation + cfAmortization + cfChangeInCurrentAssets + cfChangeInCWIP + cfChangeInCurrentLiabilities + customCfOp
-    );
+    const cfNetCashOperating =
+      getCellOverride(cellOverrides, 'prev', 'cfNetCashOperating', inp.year) ??
+      (hasUploadedCF
+        ? cf.netCashFromOperating
+        : r2(
+            cfNetIncome + cfDepreciation + cfAmortization + cfChangeInCurrentAssets + cfChangeInCWIP + cfChangeInCurrentLiabilities + customCfOp
+          ));
 
     const cfAcquisitionPPE = cf.purchasePPE;
-    const cfDisposalIntangible = vis('cf_pur_intangible') ? r2(fa.totalDisposals - fa.totalDepDisposals) : 0;
+    const cfDisposalIntangible = hasUploadedCF
+      ? cf.salePPE
+      : vis('cf_pur_intangible')
+      ? r2(fa.totalDisposals - fa.totalDepDisposals)
+      : 0;
     const cfDividendsReceived = vis('cf_dividends_rec') ? cf.dividendsReceived : 0;
-    const cfNetCashInvesting = r2(cfAcquisitionPPE + cfDisposalIntangible + cfDividendsReceived + customCfInv);
+    const cfNetCashInvesting =
+      getCellOverride(cellOverrides, 'prev', 'cfNetCashInvesting', inp.year) ??
+      (hasUploadedCF
+        ? cf.netCashFromInvesting
+        : r2(cfAcquisitionPPE + cfDisposalIntangible + cfDividendsReceived + customCfInv));
 
-    const cfDrawings = vis('cf_dividends_paid') ? -drawings : 0;
+    const cfDrawings = vis('cf_dividends_paid')
+      ? hasUploadedCF
+        ? cf.financingDividendsPaid
+        : -drawings
+      : 0;
     const cfFinancingProceedsShares = vis('cf_shares_issue') ? cf.financingProceedsShares : 0;
     const cfFinancingProceedsBorrowings = vis('cf_borrow_proceeds') ? cf.financingProceedsBorrowings : 0;
     const cfRepayRowVal = vis('cf_borrow_repay') ? -repaymentOfBorrowings : 0;
     const activeFinExclPlug = r2(
       cfDrawings + cfFinancingProceedsShares + cfFinancingProceedsBorrowings + cfRepayRowVal + customCfFin
     );
-    const cfOpeningBalance = hIdx === 0
-      ? 0
-      : r2((cashAndCashEquivalents - prevBS!.cfCashEnding) - (cfNetCashOperating + cfNetCashInvesting + activeFinExclPlug));
-    const cfNetCashFinancing = r2(activeFinExclPlug + cfOpeningBalance);
+    const ovCfOpeningBal = getCellOverride(cellOverrides, 'prev', 'cfOpeningBalance', inp.year);
+    const cfOpeningBalance =
+      ovCfOpeningBal !== undefined
+        ? ovCfOpeningBal
+        : hasUploadedCF || hIdx === 0
+        ? 0
+        : r2((cashAndCashEquivalents - prevBS!.cfCashEnding) - (cfNetCashOperating + cfNetCashInvesting + activeFinExclPlug));
+    const cfNetCashFinancing =
+      getCellOverride(cellOverrides, 'prev', 'cfNetCashFinancing', inp.year) ??
+      (hasUploadedCF ? cf.netCashFromFinancing : r2(activeFinExclPlug + cfOpeningBalance));
 
-    const cfNetIncreaseCash = r2(cfNetCashOperating + cfNetCashInvesting + cfNetCashFinancing);
-    const cfCashBeginning = prevBS
-      ? prevBS.cfCashEnding
-      : r2(cashAndCashEquivalents - cfNetIncreaseCash);
-    const cfCashEnding = r2(cfCashBeginning + cfNetIncreaseCash);
+    const cfNetIncreaseCash =
+      getCellOverride(cellOverrides, 'prev', 'cfNetIncreaseCash', inp.year) ??
+      (hasUploadedCF ? cf.netChangeInCash : r2(cfNetCashOperating + cfNetCashInvesting + cfNetCashFinancing));
+    const cfCashBeginning =
+      getCellOverride(cellOverrides, 'prev', 'cfCashBeginning', inp.year) ??
+      (hasUploadedCF
+        ? cf.openingCash
+        : prevBS
+        ? prevBS.cfCashEnding
+        : r2(cashAndCashEquivalents - cfNetIncreaseCash));
+    const cfCashEnding =
+      getCellOverride(cellOverrides, 'prev', 'cfCashEnding', inp.year) ??
+      (hasUploadedCF ? cf.closingCashCalculated : r2(cfCashBeginning + cfNetIncreaseCash));
 
     prevResults.push({
       year: inp.year,
@@ -4418,7 +4565,9 @@ export function buildPreviousFormatData(
       shortTermLoan,
       provisionForTaxation,
       totalCurrentLiabilities,
-      totalCapitalAndLiabilities: r2(capitalAfterDrawings + totalEquityExtras + totalNonCurrentLiab + totalCurrentLiabilities),
+      totalCapitalAndLiabilities: hasExplicitEqOrUpload
+        ? bs.totalLiabilitiesAndEquity
+        : r2(capitalAfterDrawings + totalEquityExtras + totalNonCurrentLiab + totalCurrentLiabilities),
       sales,
       costOfGoodsSold,
       grossProfit,
@@ -4598,6 +4747,7 @@ export function buildProjectedFormatData(
     .map((inp, idx) => ({ inp, idx }))
     .filter(item => item.inp.isProjected);
   const configMap = buildConfigVisibilityMap(options?.statementConfig);
+  const cellOverrides = options?.cellOverrides;
   const vis = (id: string) => isConfigElementVisible(configMap, id);
 
   // Anchor opening year to last historical year if available
@@ -4631,8 +4781,11 @@ export function buildProjectedFormatData(
     const othersIncome = inc.interestIncome;
     const grossProfitWithOtherIncome = r2(grossProfit + othersIncome);
     const adminAndSellingExpenses = r2(inc.operatingExpenses + inc.depreciationExpense);
-    const totalOperatingProfit = r2(grossProfitWithOtherIncome - adminAndSellingExpenses);
-    const netProfitBeforeTax = r2(totalOperatingProfit - financialExpenses);
+    const totalOperatingProfit =
+      getCellOverride(cellOverrides, 'income', 'operatingProfit', inp.year) !== undefined
+        ? r2(inc.operatingProfit + othersIncome)
+        : r2(grossProfitWithOtherIncome - adminAndSellingExpenses);
+    const netProfitBeforeTax = inc.profitBeforeTax;
     const provisionForIncomeTax = inc.taxExpense;
 
     // Balance Sheet Assets
@@ -4655,11 +4808,9 @@ export function buildProjectedFormatData(
     const provisionsForTax = bs.currentTaxPayable;
     const shortTermLoan = bs.shortTermBorrowings;
     const liabilitiesForExp = bs.otherPayables;
-    const totalCurrentLiabilities = r2(
-      tradeAndOtherPayables + provisionsForTax + shortTermLoan + liabilitiesForExp + customCurrentLiabBS
-    );
+    const totalCurrentLiabilities = bs.totalCurrentLiabilities;
 
-    // Cash Flow Statement (exact roll-forward matching Projected_Financials PDF + element toggles)
+    // Cash Flow Statement (exact roll-forward matching Projected_Financials PDF + element toggles + uploaded Excel CF preservation)
     const prevInv = prevProj ? prevProj.inventories : (prevBS ? prevBS.closingInventory : Math.round(inventories * 0.9));
     const prevRec = prevProj ? prevProj.tradeAndOtherReceivables : (prevBS ? prevBS.tradeReceivables : Math.round(tradeAndOtherReceivables * 0.9));
     const prevAdv = prevProj
@@ -4672,23 +4823,59 @@ export function buildProjectedFormatData(
     const prevTax = prevProj ? prevProj.provisionsForTax : (prevBS ? prevBS.currentTaxPayable : Math.round(provisionsForTax * 0.9));
     const prevExp = prevProj ? prevProj.liabilitiesForExp : (prevBS ? prevBS.otherPayables : Math.round(liabilitiesForExp * 0.9));
 
-    const cfNetIncome = vis('cf_pbt') ? netProfitAfterTax : 0;
-    const cfChangeInventory =
-      vis('cf_wc_inventory') && vis('bs_closingInventory') ? r2(-(inventories - prevInv)) : 0;
-    const cfChangeReceivables =
-      vis('cf_wc_receivables') && vis('bs_tradeReceivables') ? r2(-(tradeAndOtherReceivables - prevRec)) : 0;
-    const cfChangeAdvanceDeposit =
-      vis('cf_wc_other_rec') && vis('bs_otherReceivables') ? r2(-(otherReceivablesOnly - prevAdv)) : 0;
-    const cfChangeCurrentAssets =
-      vis('cf_wc_other_ca') && vis('bs_otherCurrentAssets') ? r2(-(otherCurrentAssets - prevOthCA)) : 0;
+    const hasUploadedProjCF =
+      getCellOverride(cellOverrides, 'cf', 'profitBeforeTax', inp.year) !== undefined ||
+      getCellOverride(cellOverrides, 'cf', 'netCashFromOperating', inp.year) !== undefined ||
+      getCellOverride(cellOverrides, 'cf', 'netCashFromInvesting', inp.year) !== undefined ||
+      getCellOverride(cellOverrides, 'cf', 'netCashFromFinancing', inp.year) !== undefined ||
+      getCellOverride(cellOverrides, 'cf', 'closingCashCalculated', inp.year) !== undefined;
+
+    const cfNetIncome = hasUploadedProjCF
+      ? cf.profitBeforeTax
+      : vis('cf_pbt')
+      ? netProfitAfterTax
+      : 0;
+    const cfChangeInventory = hasUploadedProjCF
+      ? cf.changeInInventory
+      : vis('cf_wc_inventory') && vis('bs_closingInventory')
+      ? r2(-(inventories - prevInv))
+      : 0;
+    const cfChangeReceivables = hasUploadedProjCF
+      ? cf.changeInReceivables
+      : vis('cf_wc_receivables') && vis('bs_tradeReceivables')
+      ? r2(-(tradeAndOtherReceivables - prevRec))
+      : 0;
+    const cfChangeAdvanceDeposit = hasUploadedProjCF
+      ? cf.changeInOtherReceivables
+      : vis('cf_wc_other_rec') && vis('bs_otherReceivables')
+      ? r2(-(otherReceivablesOnly - prevAdv))
+      : 0;
+    const cfChangeCurrentAssets = hasUploadedProjCF
+      ? cf.changeInOtherCA ?? 0
+      : vis('cf_wc_other_ca') && vis('bs_otherCurrentAssets')
+      ? r2(-(otherCurrentAssets - prevOthCA))
+      : 0;
     const cfChangeCurrentLiabilities = 0;
-    const cfChangeTradePayables =
-      vis('cf_wc_payables') && vis('bs_tradePayables') ? r2(tradeAndOtherPayables - prevPay) : 0;
-    const cfChangeProvisionsTax =
-      vis('cf_tax_paid') && vis('bs_currentTaxPayable') ? r2(provisionsForTax - prevTax) : 0;
-    const cfChangeLiabilitiesExp =
-      vis('cf_wc_other_pay') && vis('bs_otherPayables') ? r2(liabilitiesForExp - prevExp) : 0;
-    const cfDepreciation = vis('cf_dep') ? inc.depreciationExpense : 0;
+    const cfChangeTradePayables = hasUploadedProjCF
+      ? cf.changeInPayables
+      : vis('cf_wc_payables') && vis('bs_tradePayables')
+      ? r2(tradeAndOtherPayables - prevPay)
+      : 0;
+    const cfChangeProvisionsTax = hasUploadedProjCF
+      ? 0
+      : vis('cf_tax_paid') && vis('bs_currentTaxPayable')
+      ? r2(provisionsForTax - prevTax)
+      : 0;
+    const cfChangeLiabilitiesExp = hasUploadedProjCF
+      ? cf.changeInOtherPayables
+      : vis('cf_wc_other_pay') && vis('bs_otherPayables')
+      ? r2(liabilitiesForExp - prevExp)
+      : 0;
+    const cfDepreciation = hasUploadedProjCF
+      ? cf.adjDepreciation
+      : vis('cf_dep')
+      ? inc.depreciationExpense
+      : 0;
     const cfAmortization = vis('cf_amort') && vis('bs_intangibleAssets') ? cf.adjAmortization : 0;
     const customCfOp = r2(
       getVisibleCustomItemsSum(options?.statementConfig, 'cashFlow', inp.year, 'Operating Activities') +
@@ -4697,45 +4884,59 @@ export function buildProjectedFormatData(
     const customCfInv = getVisibleCustomItemsSum(options?.statementConfig, 'cashFlow', inp.year, 'Investing Activities');
     const customCfFin = getVisibleCustomItemsSum(options?.statementConfig, 'cashFlow', inp.year, 'Financing Activities');
 
-    const cfNetCashOperating = r2(
-      cfNetIncome +
-      cfChangeInventory +
-      cfChangeReceivables +
-      cfChangeAdvanceDeposit +
-      cfChangeCurrentAssets +
-      cfChangeCurrentLiabilities +
-      cfChangeTradePayables +
-      cfChangeProvisionsTax +
-      cfChangeLiabilitiesExp +
-      cfDepreciation +
-      cfAmortization +
-      customCfOp
-    );
+    const cfNetCashOperating = hasUploadedProjCF
+      ? cf.netCashFromOperating
+      : r2(
+          cfNetIncome +
+            cfChangeInventory +
+            cfChangeReceivables +
+            cfChangeAdvanceDeposit +
+            cfChangeCurrentAssets +
+            cfChangeCurrentLiabilities +
+            cfChangeTradePayables +
+            cfChangeProvisionsTax +
+            cfChangeLiabilitiesExp +
+            cfDepreciation +
+            cfAmortization +
+            customCfOp
+        );
 
     // Investing
-    const cfSalePPE = vis('cf_sale_ppe') ? r2(fa.totalDisposals - fa.totalDepDisposals) : 0;
+    const cfSalePPE = hasUploadedProjCF
+      ? cf.salePPE
+      : vis('cf_sale_ppe')
+      ? r2(fa.totalDisposals - fa.totalDepDisposals)
+      : 0;
     const cfInvestingCapitalInflow = 0;
     const cfPreliminaryExpenses = 0;
     const cfPurchasePPE = cf.purchasePPE;
     const cfPurchaseIntangibles = vis('cf_pur_intangible') && vis('bs_intangibleAssets') ? cf.purchaseIntangibles : 0;
     const cfPurchaseInvestment = 0;
     const cfDividendsReceived = vis('cf_dividends_rec') ? cf.dividendsReceived : 0;
-    const cfNetCashInvesting = r2(
-      cfSalePPE +
-      cfInvestingCapitalInflow +
-      cfPreliminaryExpenses +
-      cfPurchasePPE +
-      cfPurchaseIntangibles +
-      cfPurchaseInvestment +
-      cfDividendsReceived +
-      customCfInv
-    );
+    const cfNetCashInvesting = hasUploadedProjCF
+      ? cf.netCashFromInvesting
+      : r2(
+          cfSalePPE +
+            cfInvestingCapitalInflow +
+            cfPreliminaryExpenses +
+            cfPurchasePPE +
+            cfPurchaseIntangibles +
+            cfPurchaseInvestment +
+            cfDividendsReceived +
+            customCfInv
+        );
 
     // Financing (keeps gross Loan Received and Repayment of Borrowings & Financing separate without netting;
-    // first projected year recognizes no fresh Loan Received unless explicitly authorized by user)
+    // first projected year recognizes no fresh Loan Received unless explicitly authorized or uploaded by user)
     const isFirstProjectedYear = pIdx === 0;
     const hasExplicitAuthorizedBorrowing = Boolean(inp.authorizedAdditionalBorrowings && inp.authorizedAdditionalBorrowings > 0);
-    const cfLoanReceived = isFirstProjectedYear && !hasExplicitAuthorizedBorrowing ? 0 : cf.financingProceedsBorrowings;
+    const hasUploadedLoanProceeds =
+      Boolean(inp.isUploadedExcelData) ||
+      getCellOverride(cellOverrides, 'cf', 'financingProceedsBorrowings', inp.year) !== undefined;
+    const cfLoanReceived =
+      isFirstProjectedYear && !hasExplicitAuthorizedBorrowing && !hasUploadedLoanProceeds
+        ? 0
+        : cf.financingProceedsBorrowings;
     const cfAdditionalCapital = cf.financingProceedsShares;
     const cfIssuanceOfDebt = 0;
     const cfDividendsToStockholders = 0;
@@ -4743,16 +4944,18 @@ export function buildProjectedFormatData(
     const cfDrawingsOutflow = cf.financingDividendsPaid;
     const cfRedeemLongTermDebt = cf.financingRepaymentBorrowings;
     const cfIssuanceBondsPayable = 0;
-    const cfNetCashFinancing = r2(
-      cfLoanReceived +
-      cfAdditionalCapital +
-      cfIssuanceOfDebt +
-      cfDividendsToStockholders +
-      cfDrawingsOutflow +
-      cfRedeemLongTermDebt +
-      cfIssuanceBondsPayable +
-      customCfFin
-    );
+    const cfNetCashFinancing = hasUploadedProjCF
+      ? cf.netCashFromFinancing
+      : r2(
+          cfLoanReceived +
+            cfAdditionalCapital +
+            cfIssuanceOfDebt +
+            cfDividendsToStockholders +
+            cfDrawingsOutflow +
+            cfRedeemLongTermDebt +
+            cfIssuanceBondsPayable +
+            customCfFin
+        );
 
     const note7LoanOpening = prevProj
       ? prevProj.longTermLoan
@@ -4763,30 +4966,58 @@ export function buildProjectedFormatData(
     const note7CapitalizedInterest = r2(inp.capitalizedInterest ?? 0);
     const note7LoanRepaid = repaymentOfBorrowings;
 
-    const cfNetCashIncrease = r2(cfNetCashOperating + cfNetCashInvesting + cfNetCashFinancing);
-    const cfOpeningCash = prevProj
+    const cfNetCashIncrease = hasUploadedProjCF
+      ? cf.netChangeInCash
+      : r2(cfNetCashOperating + cfNetCashInvesting + cfNetCashFinancing);
+    const cfOpeningCash = hasUploadedProjCF
+      ? cf.openingCash
+      : prevProj
       ? prevProj.cfClosingCash
       : (prevBS ? prevBS.cashAndEquivalents : Math.round(sales * 0.08));
-    const cfClosingCash = r2(cfOpeningCash + cfNetCashIncrease);
+    const cfClosingCash = hasUploadedProjCF
+      ? cf.closingCashCalculated
+      : r2(cfOpeningCash + cfNetCashIncrease);
 
-    const cashAndCashEquivalents = vis('bs_cashAndEquivalents') ? cfClosingCash : 0;
-    const totalCurrentAssets = r2(
-      inventories + tradeAndOtherReceivables + advanceDepositPrepayments + cashAndCashEquivalents + customCurrentAssetsBS
-    );
-    const totalAssets = r2(totalNonCurrentAssets + totalCurrentAssets);
+    const hasExplicitBSCash =
+      Boolean(inp.isUploadedExcelData) ||
+      getCellOverride(cellOverrides, 'bs', 'cashAndEquivalents', inp.year) !== undefined;
+    const cashAndCashEquivalents = vis('bs_cashAndEquivalents')
+      ? hasExplicitBSCash
+        ? bs.cashAndEquivalents
+        : cfClosingCash
+      : 0;
+    const totalCurrentAssets =
+      getCellOverride(cellOverrides, 'bs', 'totalCurrentAssets', inp.year) ??
+      r2(inventories + tradeAndOtherReceivables + advanceDepositPrepayments + cashAndCashEquivalents + customCurrentAssetsBS);
+    const totalAssets =
+      getCellOverride(cellOverrides, 'bs', 'totalAssets', inp.year) ??
+      r2(totalNonCurrentAssets + totalCurrentAssets);
 
-    // Capital Roll-forward ensuring Total Assets === Total Equity & Liabilities (0.00 variance!)
+    // Capital Roll-forward ensuring Total Assets === Total Equity & Liabilities (while preserving exact uploaded BS/Equity values)
     const customEquityBS = getVisibleCustomItemsSum(options?.statementConfig, 'balanceSheet', inp.year, 'Equity');
     const customUnscopedBS = getVisibleUnscopedCustomItemsSum(options?.statementConfig, 'balanceSheet', inp.year, STD_BS_SECTIONS);
     const customEqStmt = getVisibleCustomItemsSum(options?.statementConfig, 'equity', inp.year);
     const totalEquityExtras = r2(customEquityBS + customUnscopedBS + customEqStmt);
-    const totalNonCurrentLiab = r2(longTermLoan + customNonCurrentLiabBS);
-    const closingCapital = r2(totalAssets - totalNonCurrentLiab - totalCurrentLiabilities - totalEquityExtras);
+    const totalNonCurrentLiab = bs.totalNonCurrentLiabilities;
+    const hasExplicitProjEqOrUpload =
+      Boolean(inp.isUploadedExcelData) ||
+      getCellOverride(cellOverrides, 'eq', 'closingShareCapital', inp.year) !== undefined ||
+      getCellOverride(cellOverrides, 'eq', 'closingRetainedEarnings', inp.year) !== undefined ||
+      getCellOverride(cellOverrides, 'bs', 'shareCapital', inp.year) !== undefined ||
+      getCellOverride(cellOverrides, 'bs', 'retainedEarnings', inp.year) !== undefined ||
+      getCellOverride(cellOverrides, 'bs', 'totalEquity', inp.year) !== undefined;
+    const closingCapital = hasExplicitProjEqOrUpload
+      ? r2(bs.totalEquity - totalEquityExtras)
+      : r2(totalAssets - totalNonCurrentLiab - totalCurrentLiabilities - totalEquityExtras);
     const equitySubtotal = r2(closingCapital + drawings);
-    const capital = prevProj
+    const capital = hasExplicitProjEqOrUpload
+      ? r2(eq.openingShareCapital + eq.openingRetainedEarnings + eq.openingReserves)
+      : prevProj
       ? prevProj.closingCapital
       : r2(equitySubtotal - cfAdditionalCapital - netProfitAfterTax);
-    const additionalCapital = r2(equitySubtotal - capital - netProfitAfterTax);
+    const additionalCapital = hasExplicitProjEqOrUpload
+      ? eq.shareCapitalIssued
+      : r2(equitySubtotal - capital - netProfitAfterTax);
 
     // Notes 3.00 - 13.00 Breakdown (non-uniform annual operational turnover & direct expense splits preserving exact roll-forward identities)
     const note4CreditShare = varyBounded(0.25, inp.year, 180, 0.045, 0.18, 0.33);

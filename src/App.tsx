@@ -79,6 +79,14 @@ import {
   exportProjectedFinancialsPdf,
 } from './services/exportService';
 import {
+  applyUploadedFinancialStatementsToModel,
+  ExcelPeriodSyncMode,
+  generateFinancialReportsFromUploadViaAI,
+  MetadataApplyFlags,
+  YearSelectionDecision,
+} from './services/excelStatementImporter';
+import {
+  AIUploadedReportGenerationResult,
   CompanyProfile,
   YearDataInput,
   ProjectionAssumptions,
@@ -98,6 +106,8 @@ import {
   LoanIntegrationReport,
   LoanUserVerificationOverrides,
   AILoanAdjustmentResult,
+  UploadedExcelParsedWorkbook,
+  ExcelUploadSnapshot,
 } from './types/financial';
 
 export default function App() {
@@ -146,6 +156,13 @@ export default function App() {
   const [isDeveloperModalOpen, setIsDeveloperModalOpen] = useState(false);
   const [isNewCaseModalOpen, setIsNewCaseModalOpen] = useState(false);
   const [caseResetKey, setCaseResetKey] = useState(0);
+
+  // Excel Financial Statements Upload, Exact Import & Pre-Upload Snapshot State
+  const [parsedExcelWorkbook, setParsedExcelWorkbook] = useState<UploadedExcelParsedWorkbook | null>(null);
+  const [excelUploadSnapshot, setExcelUploadSnapshot] = useState<ExcelUploadSnapshot | null>(null);
+  const [isExcelStatementsApplied, setIsExcelStatementsApplied] = useState<boolean>(false);
+  const [openExcelUploadStudio, setOpenExcelUploadStudio] = useState<boolean>(false);
+  const [aiExcelReportResult, setAiExcelReportResult] = useState<AIUploadedReportGenerationResult | null>(null);
 
   // Repayment Schedule Upload, Implementation & Pre-Schedule Snapshot State
   const [parsedSchedule, setParsedSchedule] = useState<ParsedRepaymentSchedule | null>(null);
@@ -217,7 +234,7 @@ export default function App() {
     return raw.map((y, idx) => {
       const resolved = customProjectedOverrides[y.year] || y;
       const authorizedOverride = loanVerificationOverrides.authorizedAdditionalBorrowingsByYear?.[y.year];
-      if (idx === 0) {
+      if (idx === 0 && !resolved.isUploadedExcelData) {
         const allowedProceeds = authorizedOverride !== undefined ? Math.max(0, authorizedOverride) : 0;
         const currProceeds = resolved.financingProceedsBorrowings || 0;
         if (Math.abs(currProceeds - allowedProceeds) > 0.005) {
@@ -1036,7 +1053,9 @@ export default function App() {
 
     const updatedHistStore = { ...historicalYearsStore };
     if (!updatedHistStore[year]) {
-      updatedHistStore[year] = generateYearDataForTargetYear(year, false, activeHistoricalInputs, assumptions);
+      updatedHistStore[year] = customProjectedOverrides[year]?.isUploadedExcelData
+        ? { ...customProjectedOverrides[year], isProjected: false }
+        : generateYearDataForTargetYear(year, false, activeHistoricalInputs, assumptions);
     }
     const nextHist = [...current, year].sort((a, b) => a - b);
     const currentProj = (assumptions.selectedProjectedYears || generatedProjected.map(y => y.year)).filter(y => y !== year);
@@ -1083,7 +1102,9 @@ export default function App() {
     const seedList = Object.values(updatedHistStore).sort((a, b) => a.year - b.year);
     for (const yr of uniqueSorted) {
       if (!updatedHistStore[yr]) {
-        updatedHistStore[yr] = generateYearDataForTargetYear(yr, false, seedList, assumptions);
+        updatedHistStore[yr] = customProjectedOverrides[yr]?.isUploadedExcelData
+          ? { ...customProjectedOverrides[yr], isProjected: false }
+          : generateYearDataForTargetYear(yr, false, seedList, assumptions);
         seedList.push(updatedHistStore[yr]);
         seedList.sort((a, b) => a.year - b.year);
       }
@@ -2193,6 +2214,110 @@ export default function App() {
     setActiveTab('data-entry');
   };
 
+  const handleJumpToExcelUpload = () => {
+    setOpenExcelUploadStudio(true);
+    setActiveTab('data-entry');
+  };
+
+  const handleApplyUploadedExcelWorkbook = async (params: {
+    parsedWorkbook: UploadedExcelParsedWorkbook;
+    yearSelections: YearSelectionDecision[];
+    periodSyncMode: ExcelPeriodSyncMode;
+    metadataFlags: MetadataApplyFlags;
+  }) => {
+    const aiReportResult = await generateFinancialReportsFromUploadViaAI({
+      ...params,
+      currentCompanyProfile: companyProfile,
+      currentAssumptions: assumptions,
+    });
+
+    if (!excelUploadSnapshot) {
+      setExcelUploadSnapshot({
+        capturedAt: new Date().toISOString(),
+        historicalYearsStore: JSON.parse(JSON.stringify(historicalYearsStore)),
+        customProjectedOverrides: JSON.parse(JSON.stringify(customProjectedOverrides)),
+        assumptions: JSON.parse(JSON.stringify(assumptions)),
+        cellOverrides: JSON.parse(JSON.stringify(cellOverrides)),
+        labelOverrides: JSON.parse(JSON.stringify(labelOverrides)),
+        statementConfig: JSON.parse(JSON.stringify(statementConfig)),
+        companyProfile: JSON.parse(JSON.stringify(companyProfile)),
+        inputMode,
+        noteEdits: JSON.parse(JSON.stringify(noteEdits)),
+      });
+    }
+
+    const result = applyUploadedFinancialStatementsToModel({
+      ...params,
+      currentCompanyProfile: companyProfile,
+      currentAssumptions: assumptions,
+      currentHistoricalYearsStore: historicalYearsStore,
+      currentCustomProjectedOverrides: customProjectedOverrides,
+      currentCellOverrides: cellOverrides,
+      currentStatementConfig: statementConfig,
+      aiReportResult,
+    });
+
+    activeFyEndRef.current = normalizeFinancialYearEnd(result.nextCompanyProfile.financialYearEnd);
+    setCompanyProfile(result.nextCompanyProfile);
+    setAssumptions(result.nextAssumptions);
+    setHistoricalYearsStore(result.nextHistoricalYearsStore);
+    setCustomProjectedOverrides(result.nextCustomProjectedOverrides);
+    setCellOverrides(result.nextCellOverrides);
+    setStatementConfig(result.nextStatementConfig);
+    setAutoFillConfigs({});
+    setInputMode('manual');
+    setIsExcelStatementsApplied(true);
+    setAiExcelReportResult(aiReportResult);
+
+    if (
+      aiReportResult.noteNarratives.note1CorporateInfo ||
+      aiReportResult.noteNarratives.note2BasisOfPreparation
+    ) {
+      setNoteEdits(prev => {
+        const next = { ...prev };
+        if (aiReportResult.noteNarratives.note1CorporateInfo) {
+          next[1] = { ...(next[1] || {}), textDescription: aiReportResult.noteNarratives.note1CorporateInfo };
+        }
+        if (aiReportResult.noteNarratives.note2BasisOfPreparation) {
+          next[2] = { ...(next[2] || {}), textDescription: aiReportResult.noteNarratives.note2BasisOfPreparation };
+        }
+        return next;
+      });
+    }
+
+    if (
+      aiReportResult.recommendedFormatMode === 'previous_format' ||
+      aiReportResult.recommendedFormatMode === 'projected_format' ||
+      aiReportResult.recommendedFormatMode === 'section76'
+    ) {
+      setFormatMode(aiReportResult.recommendedFormatMode);
+    }
+
+    setActiveTab('statements');
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  const handleRevertExcelSnapshot = () => {
+    if (!excelUploadSnapshot) return;
+    activeFyEndRef.current = normalizeFinancialYearEnd(excelUploadSnapshot.companyProfile.financialYearEnd);
+    setCompanyProfile(excelUploadSnapshot.companyProfile);
+    setAssumptions(excelUploadSnapshot.assumptions);
+    setHistoricalYearsStore(excelUploadSnapshot.historicalYearsStore);
+    setCustomProjectedOverrides(excelUploadSnapshot.customProjectedOverrides);
+    setCellOverrides(excelUploadSnapshot.cellOverrides);
+    setLabelOverrides(excelUploadSnapshot.labelOverrides);
+    setStatementConfig(excelUploadSnapshot.statementConfig);
+    setInputMode(excelUploadSnapshot.inputMode);
+    if (excelUploadSnapshot.noteEdits) {
+      setNoteEdits(excelUploadSnapshot.noteEdits);
+    }
+    setExcelUploadSnapshot(null);
+    setIsExcelStatementsApplied(false);
+    setAiExcelReportResult(null);
+  };
+
   // Handler: Reset custom projected overrides and generate automatic interconnected projection (keeping any uploaded schedule linked)
   const handleGenerateAutomaticProjections = () => {
     if (isScheduleImplemented && parsedSchedule?.isValid) {
@@ -2525,6 +2650,11 @@ export default function App() {
     setIsScheduleImplemented(false);
     setLastImplementationResult(null);
     setOpenScheduleStudio(false);
+    setParsedExcelWorkbook(null);
+    setExcelUploadSnapshot(null);
+    setIsExcelStatementsApplied(false);
+    setOpenExcelUploadStudio(false);
+    setAiExcelReportResult(null);
     setLoanVerificationOverrides({});
     setAiLoanAdjustmentResult(null);
     setAiLoanAdjustmentStatus(null);
@@ -2782,6 +2912,10 @@ export default function App() {
               parsedSchedule={parsedSchedule}
               loanIntegrationReport={loanIntegrationReport}
               onJumpToRepaymentSchedule={handleJumpToRepaymentSchedule}
+              onJumpToExcelUpload={handleJumpToExcelUpload}
+              isExcelStatementsApplied={isExcelStatementsApplied}
+              aiExcelReportResult={aiExcelReportResult}
+              onDismissAIExcelReport={() => setAiExcelReportResult(null)}
               onChangeFinancialYearEnd={handleChangeFinancialYearEnd}
             />
           )}
@@ -2842,6 +2976,15 @@ export default function App() {
               aiPeriodAnalysisStatus={aiPeriodAnalysisStatus}
               aiPeriodAnalysisError={aiPeriodAnalysisError}
               onRetryAIPeriodAnalysis={handleRetryAIPeriodAnalysis}
+              parsedExcelWorkbook={parsedExcelWorkbook}
+              onSetParsedExcelWorkbook={setParsedExcelWorkbook}
+              excelUploadSnapshot={excelUploadSnapshot}
+              isExcelStatementsApplied={isExcelStatementsApplied}
+              onApplyUploadedExcelWorkbook={handleApplyUploadedExcelWorkbook}
+              onRevertExcelSnapshot={handleRevertExcelSnapshot}
+              initialShowExcelUploadStudio={openExcelUploadStudio || isExcelStatementsApplied || parsedExcelWorkbook !== null}
+              onOpenCompanyModal={() => setIsProfileModalOpen(true)}
+              onJumpToStatements={() => setActiveTab('statements')}
             />
           )}
 

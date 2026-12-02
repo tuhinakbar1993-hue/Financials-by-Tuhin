@@ -27,6 +27,8 @@ const CACHE_TTL_MS = 30 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 64;
 const LOAN_ATTEMPT_TIMEOUT_MS = 18_000;
 const OCR_ATTEMPT_TIMEOUT_MS = 28_000;
+const EXCEL_PARSE_ATTEMPT_TIMEOUT_MS = 55_000;
+const EXCEL_REPORT_GEN_TIMEOUT_MS = 30_000;
 
 const geminiClientPool = new Map<string, GoogleGenAI>();
 function getGeminiClient(apiKey: string): GoogleGenAI {
@@ -374,6 +376,33 @@ Period Boundary Rules:
    - installmentCount: exact count of installments whose payment date falls inside [fyStartDateISO, fyEndDateISO]
 5. Keep methodologySummary concise (<=35 words) and each period reasoning concise (<=15 words).`;
 
+const EXCEL_PARSE_SYSTEM_INSTRUCTION = `You are a Senior Chartered Accountant & Financial Statement Ingestion Engine.
+Read the uploaded Excel workbook sheets and extract EVERY exact financial statement figure, line item, year, and metadata field into structured JSON without altering, estimating, rounding, omitting, or inventing any number.
+
+CRITICAL DATA PRESERVATION RULES:
+1. EXACT NUMBERS ONLY: Copy numeric values verbatim from the sheets (preserve decimals). NEVER invent missing numbers, never extrapolate years not present in the workbook, and never alter values to force Balance Sheet or Cash Flow balancing.
+2. YEAR & PERIOD DETECTION: Extract the 4-digit financial year integer (e.g. "31.12.2024" -> 2024, "2025-2026" or "30-06-2026" -> 2026, "FY 2027 (P)" -> 2027). Set classification="projected" if sheet title/column header indicates Projected/Forecast/Budget/Estimate or "(P)", otherwise "previous".
+3. SIGN CONVENTIONS:
+   - income: revenue, costOfSales, operatingExpenses, depreciationExpense, interestIncome, financeCost, taxExpense MUST be positive magnitudes (unless explicitly a loss/reversal on profit lines). grossProfit, operatingProfit, profitBeforeTax, netProfit keep exact signed amounts. If Administrative & Selling Expenses includes Depreciation as a sub-line, put the non-depreciation expenses in operatingExpenses and Depreciation in depreciationExpense.
+   - previousOpexBreakdown: If detailed admin/selling sub-lines appear (Salary & Allowances, Telephone & Mobile Bill, Postage & Courier, Electric Charges, Entertainment, Printing & Stationery, General Expenses, Licence & Renewals, Audit & Professional Fee, Travelling & Conveyance, News Paper & Periodicals, Selling Exp.), extract each exact positive amount.
+   - balanceSheet: Extract exact amounts for cashAndEquivalents, tradeReceivables (Bills Receivable / Trade & Other Receivables), otherReceivables (Advances, Deposits & Pre-payments), closingInventory (Stock & Stores / Inventories), otherCurrentAssets, totalCurrentAssets, propertyPlantEquipment (Fixed Assets WDV / PPE), intangibleAssets, otherNonCurrentAssets, totalNonCurrentAssets, totalAssets, tradePayables (Accounts Payable), otherPayables (For Expenses / Liabilities for Exp), shortTermBorrowings, currentTaxPayable (Provision for Taxation), totalCurrentLiabilities, longTermBorrowings, totalNonCurrentLiabilities, totalLiabilities, shareCapital, retainedEarnings, reserves, totalEquity, totalLiabilitiesAndEquity. If the sheet uses sole-proprietor/capital format ("Capital after drawings" / "Closing Capital" without Share Capital + Retained Earnings split), map Capital after drawings/Closing Capital to balanceSheet.shareCapital, Opening Capital to equity.openingShareCapital, Drawings to equity.dividendsPaid (positive) and cashFlow.financingDividendsPaid (negative), and Additional Capital to equity.shareCapitalIssued and cashFlow.financingProceedsShares.
+   - cashFlow: Cash inflows positive, outflows negative (incomeTaxPaid, financeCostPaid, purchasePPE, purchaseIntangibles, financingRepaymentBorrowings, financingDividendsPaid are negative when outflows; repaymentOfBorrowings is the positive magnitude of debt repayment). Extract netCashFromOperating, netCashFromInvesting, netCashFromFinancing, netChangeInCash, openingCash, closingCashCalculated verbatim when present.
+   - fixedAssets: Extract schedule totals (costOpening, additions, disposals, costClosing, depOpening, depCharge, depDisposals, depClosing, netBookValue, depRate) verbatim if a Fixed Assets / PPE schedule sheet or section exists.
+4. CUSTOM / UNMAPPED LINE ITEMS: Any financial statement row in the uploaded workbook that is NOT already covered by the standard fields above (or would otherwise be omitted) MUST be added to customItems with exact label, statement, valid section ('Revenue & Gross Margin' | 'Operating Expenses' | 'Non-Operating & Tax' for income; 'Current Assets' | 'Non-Current Assets' | 'Current Liabilities' | 'Non-Current Liabilities' | 'Equity' for balanceSheet; 'Operating Activities' | 'Investing Activities' | 'Financing Activities' for cashFlow; 'Equity' for equity; 'Schedule' for fixedAssets), sign ('positive' or 'negative'), and yearValues array.
+5. METADATA: Extract companyName, registeredAddress, reportingCurrency (one of BDT, USD, EUR, GBP, AED, INR, JPY, ৳, $, €, £, ₹, ¥), reportingUnit (one of Actual, Units, Thousands, Millions, Billions), financialYearEnd (one of "June 30", "December 31"), and auditorName ONLY if explicitly stated in the workbook. Keep warnings concise.`;
+
+const EXCEL_GENERATE_REPORTS_SYSTEM_INSTRUCTION = `You are a Senior Chartered Accountant & Statutory Financial Reporting Engine.
+Verify the user's uploaded Excel financial statements against their chosen Entity Setup (companyName, entityType, accountingFramework, reportingCurrency, reportingUnit, financialYearEnd, auditorName) and selected Previous & Projected financial periods, and prepare structured financial statement generation guidance & statutory notes.
+
+STRICT NON-ALTERATION RULES:
+1. NEVER alter, omit, adjust, round, or invent any financial number from the uploaded Excel workbook. All uploaded figures remain 100% verbatim.
+2. Verify whether each uploaded custom line item is mapped to an appropriate statement section for the chosen Accounting Framework (IFRS, US_GAAP, or LOCAL_GAAP) and Entity Type, and optionally suggest normalized section placement via customItemSectionOverrides (without changing any values).
+3. Produce:
+   - executiveSummary: concise 1-2 sentence verification summary citing entity name, framework, FY end, currency/unit, and covered previous & projected years.
+   - recommendedFormatMode: choose "previous_format" ONLY if all included years are historical/previous AND detailed Previous OpEx breakdown was provided; choose "projected_format" ONLY if all included years are projected; otherwise choose "section76" (recommended default comprehensive 5-statement suite).
+   - reconciliationFindings: 2 to 5 concise bullet strings reporting Balance Sheet check status (Assets vs Equity+Liabilities) and Cash Flow status on the verbatim uploaded figures without changing them.
+   - noteNarratives: concise, formal statutory note paragraphs for Note 1 (Corporate & Entity Profile) and Note 2 (Basis of Preparation citing exact Accounting Framework, Financial Year End, Currency, Unit, and Previous/Projected years covered).`;
+
 interface InFlightTask<T> {
   promise: Promise<T>;
   listeners: Set<(evt: { phase: string; message: string; model?: string; attempt?: number }) => void>;
@@ -386,9 +415,13 @@ async function startServer() {
   const ocrParseCache = new Map<string, CacheEntry<Record<string, unknown>>>();
   const loanAdjustmentCache = new Map<string, CacheEntry<Record<string, unknown>>>();
   const periodAnalysisCache = new Map<string, CacheEntry<Record<string, unknown>>>();
+  const excelParseCache = new Map<string, CacheEntry<Record<string, unknown>>>();
+  const excelReportGenCache = new Map<string, CacheEntry<Record<string, unknown>>>();
   const ocrInFlight = new Map<string, InFlightTask<Record<string, unknown>>>();
   const loanAdjInFlight = new Map<string, InFlightTask<Record<string, unknown>>>();
   const periodAnalysisInFlight = new Map<string, Promise<Record<string, unknown>>>();
+  const excelParseInFlight = new Map<string, Promise<Record<string, unknown>>>();
+  const excelReportGenInFlight = new Map<string, Promise<Record<string, unknown>>>();
 
   app.use(express.json({ limit: '25mb' }));
 
@@ -1185,6 +1218,667 @@ async function startServer() {
       }
       const classified = classifyGeminiError(err);
       return sendJsonOrStreamError(classified.status, {
+        error: classified.userMessage,
+        retryable: classified.retryable,
+      });
+    }
+  });
+
+  // Server-side AI Excel Financial Statements Workbook Parser
+  app.post('/api/financial-statements/parse-excel', async (req, res) => {
+    try {
+      const apiKey = process.env.GEMINI_API_KEY;
+      if (!apiKey) {
+        return res.status(503).json({
+          error:
+            'GEMINI_API_KEY is not configured. Open Settings > Secrets to configure your Gemini API key before uploading Excel financial statements.',
+          retryable: false,
+        });
+      }
+
+      const body = req.body as Record<string, unknown> | undefined;
+      if (!body || typeof body !== 'object') {
+        return res.status(400).json({ error: 'Invalid request body for Excel financial statement parsing.', retryable: false });
+      }
+
+      const fileName =
+        typeof body.fileName === 'string' && body.fileName.trim().length > 0
+          ? body.fileName.trim().slice(0, 140)
+          : 'Financial_Statements.xlsx';
+
+      const rawSheets = Array.isArray(body.sheets) ? body.sheets : [];
+      if (rawSheets.length === 0 || rawSheets.length > 30) {
+        return res.status(400).json({
+          error: 'Uploaded workbook must contain between 1 and 30 non-empty sheets.',
+          retryable: false,
+        });
+      }
+
+      const sanitizedSheets = rawSheets
+        .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+        .map(s => {
+          const sheetName = typeof s.sheetName === 'string' ? s.sheetName.trim().slice(0, 80) : 'Sheet';
+          const rawRows = Array.isArray(s.rows) ? s.rows.slice(0, 450) : [];
+          const rows = rawRows.map(row =>
+            Array.isArray(row)
+              ? row.slice(0, 40).map(cell => {
+                  if (cell === null || cell === undefined) return null;
+                  if (typeof cell === 'number') return Number.isFinite(cell) ? cell : null;
+                  const str = String(cell).trim().slice(0, 220);
+                  return str.length > 0 ? str : null;
+                })
+              : []
+          );
+          return {
+            sheetName,
+            rowCount: rows.length,
+            colCount: rows.reduce((m, r) => Math.max(m, r.length), 0),
+            rows,
+          };
+        })
+        .filter(s => s.rows.some(r => r.some(c => c !== null)));
+
+      if (sanitizedSheets.length === 0) {
+        return res.status(400).json({
+          error: 'No non-empty financial statement cells were found in the uploaded Excel file.',
+          retryable: false,
+        });
+      }
+
+      const cacheKey = hashPayload(JSON.stringify(sanitizedSheets));
+      const cached = getCachedEntry(excelParseCache, cacheKey);
+      if (cached) {
+        return res.json({
+          ...cached,
+          sourceFileName: fileName,
+          uploadedAt: new Date().toISOString(),
+        });
+      }
+
+      let pending = excelParseInFlight.get(cacheKey);
+      if (!pending) {
+        pending = (async (): Promise<Record<string, unknown>> => {
+          const ai = getGeminiClient(apiKey);
+          const workbookText = sanitizedSheets
+            .map(sheet => {
+              const lines = sheet.rows
+                .map((r, idx) => {
+                  if (!r.some(c => c !== null)) return null;
+                  const trimmed = [...r];
+                  while (trimmed.length > 0 && trimmed[trimmed.length - 1] === null) trimmed.pop();
+                  return `R${idx + 1}: ${trimmed.map(c => (c === null ? '' : typeof c === 'number' ? c : JSON.stringify(c))).join(' | ')}`;
+                })
+                .filter(Boolean)
+                .join('\n');
+              return `=== SHEET: ${sheet.sheetName} ===\n${lines}`;
+            })
+            .join('\n\n');
+
+          const optNumProps = (keys: readonly string[]) =>
+            Object.fromEntries(keys.map(k => [k, { type: Type.NUMBER }]));
+
+          const responseSchema = {
+            type: Type.OBJECT,
+            properties: {
+              detectedMetadata: {
+                type: Type.OBJECT,
+                properties: {
+                  companyName: { type: Type.STRING },
+                  registeredAddress: { type: Type.STRING },
+                  reportingCurrency: { type: Type.STRING },
+                  reportingUnit: { type: Type.STRING },
+                  financialYearEnd: { type: Type.STRING },
+                  auditorName: { type: Type.STRING },
+                  notes: { type: Type.STRING },
+                },
+              },
+              years: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    year: { type: Type.INTEGER },
+                    classification: { type: Type.STRING },
+                    columnHeaderRaw: { type: Type.STRING },
+                    income: {
+                      type: Type.OBJECT,
+                      properties: optNumProps([
+                        'revenue',
+                        'costOfSales',
+                        'grossProfit',
+                        'operatingExpenses',
+                        'depreciationExpense',
+                        'operatingProfit',
+                        'interestIncome',
+                        'financeCost',
+                        'profitBeforeTax',
+                        'taxExpense',
+                        'netProfit',
+                      ]),
+                    },
+                    previousOpexBreakdown: {
+                      type: Type.OBJECT,
+                      properties: optNumProps([
+                        'salaryAndAllowances',
+                        'telephoneAndMobileBill',
+                        'postageAndCourier',
+                        'electricCharges',
+                        'entertainment',
+                        'printingAndStationery',
+                        'generalExpenses',
+                        'licenceAndRenewals',
+                        'auditAndProfessionalFee',
+                        'travellingAndConveyance',
+                        'newspaperAndPeriodicals',
+                        'sellingExp',
+                      ]),
+                    },
+                    balanceSheet: {
+                      type: Type.OBJECT,
+                      properties: optNumProps([
+                        'cashAndEquivalents',
+                        'tradeReceivables',
+                        'otherReceivables',
+                        'closingInventory',
+                        'otherCurrentAssets',
+                        'totalCurrentAssets',
+                        'propertyPlantEquipment',
+                        'intangibleAssets',
+                        'otherNonCurrentAssets',
+                        'totalNonCurrentAssets',
+                        'totalAssets',
+                        'tradePayables',
+                        'otherPayables',
+                        'shortTermBorrowings',
+                        'currentTaxPayable',
+                        'totalCurrentLiabilities',
+                        'longTermBorrowings',
+                        'totalNonCurrentLiabilities',
+                        'totalLiabilities',
+                        'shareCapital',
+                        'retainedEarnings',
+                        'reserves',
+                        'totalEquity',
+                        'totalLiabilitiesAndEquity',
+                      ]),
+                    },
+                    cashFlow: {
+                      type: Type.OBJECT,
+                      properties: optNumProps([
+                        'profitBeforeTax',
+                        'adjDepreciation',
+                        'adjAmortization',
+                        'adjFinanceCost',
+                        'adjInterestIncome',
+                        'adjLossGainDisposal',
+                        'operatingProfitBeforeWC',
+                        'changeInInventory',
+                        'changeInReceivables',
+                        'changeInOtherReceivables',
+                        'changeInOtherCA',
+                        'changeInPayables',
+                        'changeInOtherPayables',
+                        'cashGeneratedFromOperations',
+                        'incomeTaxPaid',
+                        'financeCostPaid',
+                        'netCashFromOperating',
+                        'purchasePPE',
+                        'salePPE',
+                        'purchaseIntangibles',
+                        'interestReceived',
+                        'dividendsReceived',
+                        'netCashFromInvesting',
+                        'financingProceedsShares',
+                        'financingProceedsBorrowings',
+                        'repaymentOfBorrowings',
+                        'financingRepaymentBorrowings',
+                        'financingDividendsPaid',
+                        'directlyEnteredFinancingCashFlow',
+                        'netCashFromFinancing',
+                        'netChangeInCash',
+                        'openingCash',
+                        'closingCashCalculated',
+                        'balanceSheetCash',
+                      ]),
+                    },
+                    equity: {
+                      type: Type.OBJECT,
+                      properties: optNumProps([
+                        'openingShareCapital',
+                        'shareCapitalIssued',
+                        'closingShareCapital',
+                        'openingRetainedEarnings',
+                        'netProfitForYear',
+                        'dividendsPaid',
+                        'closingRetainedEarnings',
+                        'openingReserves',
+                        'otherComprehensiveIncome',
+                        'closingReserves',
+                        'totalOpeningEquity',
+                        'totalClosingEquity',
+                      ]),
+                    },
+                    fixedAssets: {
+                      type: Type.OBJECT,
+                      properties: optNumProps([
+                        'costOpening',
+                        'additions',
+                        'disposals',
+                        'costClosing',
+                        'depOpening',
+                        'depCharge',
+                        'depDisposals',
+                        'depClosing',
+                        'netBookValue',
+                        'depRate',
+                      ]),
+                    },
+                  },
+                  required: ['year', 'classification', 'income', 'balanceSheet', 'cashFlow', 'equity', 'fixedAssets'],
+                },
+              },
+              customItems: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    id: { type: Type.STRING },
+                    statement: { type: Type.STRING },
+                    section: { type: Type.STRING },
+                    label: { type: Type.STRING },
+                    sign: { type: Type.STRING },
+                    yearValues: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          year: { type: Type.INTEGER },
+                          value: { type: Type.NUMBER },
+                        },
+                        required: ['year', 'value'],
+                      },
+                    },
+                  },
+                  required: ['statement', 'section', 'label', 'sign', 'yearValues'],
+                },
+              },
+              warnings: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+            },
+            required: ['detectedMetadata', 'years', 'customItems', 'warnings'],
+          };
+
+          const resilient = await executeResilientGeminiTask({
+            models: AI_FALLBACK_CHAIN,
+            maxRetriesPerModel: 2,
+            invoke: async (model, stripThinking) => {
+              const config: Record<string, unknown> = {
+                systemInstruction: EXCEL_PARSE_SYSTEM_INSTRUCTION,
+                responseMimeType: 'application/json',
+                responseSchema,
+              };
+              if (!stripThinking) {
+                config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+              }
+
+              const response = await withTimeout(
+                ai.models.generateContent({
+                  model,
+                  contents: `Parse the uploaded Excel financial statements workbook "${fileName}" and extract every exact year, statement line item, unmapped custom item, and entity metadata without altering or inventing numbers.\n\nWORKBOOK SHEETS:\n${workbookText}`,
+                  config,
+                }),
+                EXCEL_PARSE_ATTEMPT_TIMEOUT_MS,
+                model
+              );
+
+              const rawJson = (response.text ?? '{}').trim();
+              const parsed = JSON.parse(rawJson) as {
+                detectedMetadata?: Record<string, unknown>;
+                years?: Array<Record<string, unknown>>;
+                customItems?: Array<{
+                  id?: string;
+                  statement?: string;
+                  section?: string;
+                  label?: string;
+                  sign?: string;
+                  yearValues?: Array<{ year?: number; value?: number }>;
+                }>;
+                warnings?: unknown[];
+              };
+
+              if (!Array.isArray(parsed.years) || parsed.years.length === 0) {
+                throw new Error('Incomplete AI response: no financial years were extracted from the uploaded workbook.');
+              }
+
+              const normalizedCustomItems = (Array.isArray(parsed.customItems) ? parsed.customItems : [])
+                .filter(ci => ci && typeof ci.label === 'string' && ci.label.trim().length > 0)
+                .map((ci, idx) => {
+                  const valuesByYear: Record<number, number> = {};
+                  if (Array.isArray(ci.yearValues)) {
+                    ci.yearValues.forEach(yv => {
+                      const yr = Math.trunc(Number(yv?.year));
+                      const val = Number(yv?.value);
+                      if (Number.isInteger(yr) && yr >= 1980 && yr <= 2100 && Number.isFinite(val)) {
+                        valuesByYear[yr] = val;
+                      }
+                    });
+                  }
+                  const slug = (ci.label || `item_${idx}`)
+                    .toLowerCase()
+                    .replace(/[^a-z0-9]+/g, '_')
+                    .replace(/^_+|_+$/g, '')
+                    .slice(0, 32);
+                  return {
+                    id: `custom_excel_${slug || idx}_${idx}`,
+                    statement: (['income', 'balanceSheet', 'cashFlow', 'equity', 'fixedAssets'].includes(String(ci.statement))
+                      ? ci.statement
+                      : 'balanceSheet') as 'income' | 'balanceSheet' | 'cashFlow' | 'equity' | 'fixedAssets',
+                    section: typeof ci.section === 'string' && ci.section.trim() ? ci.section.trim() : 'General',
+                    label: String(ci.label).trim(),
+                    sign: ci.sign === 'negative' ? 'negative' : 'positive',
+                    valuesByYear,
+                  };
+                });
+
+              const normalizedYears = parsed.years
+                .map(y => ({
+                  year: Math.trunc(Number(y?.year)),
+                  classification: y?.classification === 'projected' ? 'projected' : 'previous',
+                  columnHeaderRaw: typeof y?.columnHeaderRaw === 'string' ? y.columnHeaderRaw : undefined,
+                  income: (y?.income && typeof y.income === 'object' ? y.income : {}) as Record<string, number>,
+                  previousOpexBreakdown:
+                    y?.previousOpexBreakdown && typeof y.previousOpexBreakdown === 'object'
+                      ? (y.previousOpexBreakdown as Record<string, number>)
+                      : undefined,
+                  balanceSheet: (y?.balanceSheet && typeof y.balanceSheet === 'object' ? y.balanceSheet : {}) as Record<string, number>,
+                  cashFlow: (y?.cashFlow && typeof y.cashFlow === 'object' ? y.cashFlow : {}) as Record<string, number>,
+                  equity: (y?.equity && typeof y.equity === 'object' ? y.equity : {}) as Record<string, number>,
+                  fixedAssets: (y?.fixedAssets && typeof y.fixedAssets === 'object' ? y.fixedAssets : {}) as Record<string, number>,
+                }))
+                .filter(y => Number.isInteger(y.year) && y.year >= 1980 && y.year <= 2100)
+                .sort((a, b) => a.year - b.year);
+
+              if (normalizedYears.length === 0) {
+                throw new Error('Incomplete AI response: no valid 4-digit financial years found in uploaded workbook.');
+              }
+
+              return {
+                sourceFileName: fileName,
+                uploadedAt: new Date().toISOString(),
+                sheetNames: sanitizedSheets.map(s => s.sheetName),
+                detectedMetadata: parsed.detectedMetadata || {},
+                years: normalizedYears,
+                customItems: normalizedCustomItems,
+                warnings: Array.isArray(parsed.warnings)
+                  ? parsed.warnings.filter((w): w is string => typeof w === 'string')
+                  : [],
+              };
+            },
+          });
+
+          const payload: Record<string, unknown> = {
+            ...resilient.value,
+            modelUsed: resilient.modelUsed,
+            fallbackUsed: resilient.fallbackUsed,
+          };
+          setCachedEntry(excelParseCache, cacheKey, payload);
+          return payload;
+        })().finally(() => {
+          excelParseInFlight.delete(cacheKey);
+        });
+        excelParseInFlight.set(cacheKey, pending);
+      }
+
+      const result = await pending;
+      return res.json(result);
+    } catch (err) {
+      if (err instanceof AIExhaustedError) {
+        return res.status(err.status).json({
+          error: err.message,
+          retryable: err.retryable,
+          attemptsCount: err.attemptsCount,
+          modelsTried: err.modelsTried,
+        });
+      }
+      const classified = classifyGeminiError(err);
+      return res.status(classified.status).json({
+        error: classified.userMessage,
+        retryable: classified.retryable,
+      });
+    }
+  });
+
+  // Server-side AI Financial Statement Report Verification & Statutory Note Generation from Uploaded Excel
+  app.post('/api/financial-statements/generate-reports', async (req, res) => {
+    try {
+      const apiKey = process.env.GEMINI_API_KEY;
+      if (!apiKey) {
+        return res.status(503).json({
+          error:
+            'GEMINI_API_KEY is not configured. Open Settings > Secrets to configure your Gemini API key before generating AI financial statements from your uploaded workbook.',
+          retryable: false,
+        });
+      }
+
+      const body = req.body as Record<string, unknown> | undefined;
+      if (!body || typeof body !== 'object') {
+        return res.status(400).json({ error: 'Invalid request payload for AI financial statement generation.', retryable: false });
+      }
+
+      const entitySetup = (body.entitySetup && typeof body.entitySetup === 'object' ? body.entitySetup : {}) as Record<string, unknown>;
+      const periodSelection = (body.periodSelection && typeof body.periodSelection === 'object' ? body.periodSelection : {}) as Record<string, unknown>;
+      const years = Array.isArray(body.years) ? body.years : [];
+      const customItems = Array.isArray(body.customItems) ? body.customItems : [];
+
+      if (years.length === 0) {
+        return res.status(400).json({
+          error: 'At least one uploaded financial year must be included before generating reports.',
+          retryable: false,
+        });
+      }
+
+      const compactPayload = JSON.stringify({
+        entitySetup: {
+          companyName: entitySetup.companyName,
+          entityType: entitySetup.entityType,
+          accountingFramework: entitySetup.accountingFramework,
+          reportingCurrency: entitySetup.reportingCurrency,
+          reportingUnit: entitySetup.reportingUnit,
+          financialYearEnd: entitySetup.financialYearEnd,
+          auditorName: entitySetup.auditorName,
+        },
+        periodSelection: {
+          periodSyncMode: periodSelection.periodSyncMode,
+          selectedPreviousYears: periodSelection.selectedPreviousYears,
+          selectedProjectedYears: periodSelection.selectedProjectedYears,
+        },
+        years: years.map((y: unknown) => {
+          const obj = (y && typeof y === 'object' ? y : {}) as Record<string, unknown>;
+          return {
+            year: obj.year,
+            classification: obj.classification,
+            hasPrevOpexBreakdown: Boolean(
+              obj.previousOpexBreakdown && Object.keys(obj.previousOpexBreakdown as Record<string, unknown>).length > 0
+            ),
+            income: obj.income,
+            balanceSheet: obj.balanceSheet,
+            cashFlow: obj.cashFlow,
+            equity: obj.equity,
+            fixedAssets: obj.fixedAssets,
+          };
+        }),
+        customItems: customItems.slice(0, 60).map((ci: unknown) => {
+          const c = (ci && typeof ci === 'object' ? ci : {}) as Record<string, unknown>;
+          return {
+            id: c.id,
+            statement: c.statement,
+            section: c.section,
+            label: c.label,
+            sign: c.sign,
+          };
+        }),
+      });
+
+      const cacheKey = hashPayload(compactPayload);
+      const cached = getCachedEntry(excelReportGenCache, cacheKey);
+      if (cached) {
+        return res.json({
+          ...cached,
+          generatedAt: new Date().toISOString(),
+        });
+      }
+
+      let pending = excelReportGenInFlight.get(cacheKey);
+      if (!pending) {
+        pending = (async (): Promise<Record<string, unknown>> => {
+          const ai = getGeminiClient(apiKey);
+          const responseSchema = {
+            type: Type.OBJECT,
+            properties: {
+              executiveSummary: { type: Type.STRING },
+              recommendedFormatMode: { type: Type.STRING },
+              reconciliationFindings: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              noteNarratives: {
+                type: Type.OBJECT,
+                properties: {
+                  note1CorporateInfo: { type: Type.STRING },
+                  note2BasisOfPreparation: { type: Type.STRING },
+                },
+                required: ['note1CorporateInfo', 'note2BasisOfPreparation'],
+              },
+              customItemSectionOverrides: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    id: { type: Type.STRING },
+                    statement: { type: Type.STRING },
+                    section: { type: Type.STRING },
+                  },
+                  required: ['id', 'statement', 'section'],
+                },
+              },
+            },
+            required: ['executiveSummary', 'recommendedFormatMode', 'reconciliationFindings', 'noteNarratives'],
+          };
+
+          const resilient = await executeResilientGeminiTask({
+            models: AI_FALLBACK_CHAIN,
+            maxRetriesPerModel: 2,
+            invoke: async (model, stripThinking) => {
+              const config: Record<string, unknown> = {
+                systemInstruction: EXCEL_GENERATE_REPORTS_SYSTEM_INSTRUCTION,
+                responseMimeType: 'application/json',
+                responseSchema,
+              };
+              if (!stripThinking) {
+                config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+              }
+
+              const response = await withTimeout(
+                ai.models.generateContent({
+                  model,
+                  contents: `Verify the uploaded Excel financial statements against Entity Setup and Period Selection, verify Balance Sheet / Cash Flow checks on the exact verbatim numbers, and generate statutory Note 1 & Note 2 narratives.\n\nINPUT:\n${compactPayload}`,
+                  config,
+                }),
+                EXCEL_REPORT_GEN_TIMEOUT_MS,
+                model
+              );
+
+              const rawText = (response.text ?? '{}').trim();
+              const parsed = JSON.parse(rawText) as {
+                executiveSummary?: unknown;
+                recommendedFormatMode?: unknown;
+                reconciliationFindings?: unknown;
+                noteNarratives?: Record<string, unknown>;
+                customItemSectionOverrides?: Array<Record<string, unknown>>;
+              };
+
+              if (typeof parsed.executiveSummary !== 'string' || !parsed.executiveSummary.trim()) {
+                throw new Error('Incomplete AI response: missing executiveSummary for report generation.');
+              }
+
+              const recFmt =
+                parsed.recommendedFormatMode === 'previous_format' || parsed.recommendedFormatMode === 'previous'
+                  ? 'previous_format'
+                  : parsed.recommendedFormatMode === 'projected_format' || parsed.recommendedFormatMode === 'projected'
+                  ? 'projected_format'
+                  : 'section76';
+
+              const rawNotes =
+                parsed.noteNarratives && typeof parsed.noteNarratives === 'object' ? parsed.noteNarratives : {};
+
+              return {
+                executiveSummary: parsed.executiveSummary.trim(),
+                recommendedFormatMode: recFmt,
+                reconciliationFindings: Array.isArray(parsed.reconciliationFindings)
+                  ? parsed.reconciliationFindings.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+                  : [],
+                noteNarratives: {
+                  note1CorporateInfo:
+                    typeof rawNotes.note1CorporateInfo === 'string' && rawNotes.note1CorporateInfo.trim()
+                      ? rawNotes.note1CorporateInfo.trim()
+                      : undefined,
+                  note2BasisOfPreparation:
+                    typeof rawNotes.note2BasisOfPreparation === 'string' && rawNotes.note2BasisOfPreparation.trim()
+                      ? rawNotes.note2BasisOfPreparation.trim()
+                      : undefined,
+                },
+                customItemSectionOverrides: Array.isArray(parsed.customItemSectionOverrides)
+                  ? parsed.customItemSectionOverrides
+                      .filter(
+                        o =>
+                          o &&
+                          typeof o.id === 'string' &&
+                          typeof o.statement === 'string' &&
+                          typeof o.section === 'string'
+                      )
+                      .map(o => ({
+                        id: String(o.id),
+                        statement: (['income', 'balanceSheet', 'cashFlow', 'equity', 'fixedAssets'].includes(
+                          String(o.statement)
+                        )
+                          ? String(o.statement)
+                          : 'balanceSheet') as 'income' | 'balanceSheet' | 'cashFlow' | 'equity' | 'fixedAssets',
+                        section: String(o.section).trim(),
+                      }))
+                  : [],
+              };
+            },
+          });
+
+          const payload: Record<string, unknown> = {
+            ...resilient.value,
+            generatedAt: new Date().toISOString(),
+            modelUsed: resilient.modelUsed,
+            fallbackUsed: resilient.fallbackUsed,
+          };
+          setCachedEntry(excelReportGenCache, cacheKey, payload);
+          return payload;
+        })().finally(() => {
+          excelReportGenInFlight.delete(cacheKey);
+        });
+        excelReportGenInFlight.set(cacheKey, pending);
+      }
+
+      const result = await pending;
+      return res.json(result);
+    } catch (err) {
+      if (err instanceof AIExhaustedError) {
+        return res.status(err.status).json({
+          error: err.message,
+          retryable: err.retryable,
+          attemptsCount: err.attemptsCount,
+          modelsTried: err.modelsTried,
+        });
+      }
+      const classified = classifyGeminiError(err);
+      return res.status(classified.status).json({
         error: classified.userMessage,
         retryable: classified.retryable,
       });
