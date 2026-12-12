@@ -437,6 +437,17 @@ STRICT RECONCILIATION & USER-INPUT PROTECTION RULES:
 4. UNRESOLVABLE ISSUES: If a discrepancy cannot be resolved safely without breaking protected inputs or contradictory constraints, record it in "unresolvedIssues" with cause, blockedByProtectedInputs, and recommendedAction.
 5. DO NOT duplicate proposals for the same (year, statement, field). Keep summary concise (<=40 words).`;
 
+const PROJECTED_LOAN_REPAY_SYSTEM_INSTRUCTION = `You are a Senior Chartered Accountant & Corporate Debt Restructuring Specialist.
+Design a realistic, gradual annual Long-Term Loan principal repayment schedule across all selected projected years so that the Long-Term Loan decreases progressively and becomes 0.00 (NIL) in the final projected year.
+
+STRICT RULES:
+1. Return an entry in "years" for EVERY projected year provided in the input, in strict chronological order.
+2. Respect locked/protected years: if isScheduleLocked=true or isUserProtected=true, keep its existing currentLtRepayment unchanged.
+3. Base unprotected principal repayments on realistic available cash generation (projectedEbitda, preFinancingOcf minus projectedCapex and projectedDividends). Avoid erratic spikes or front-loading beyond cash capacity when cash is tight, and avoid negative closing loan balances.
+4. Ensure closingLongTermLoan reaches exactly 0.00 in the final projected year whenever unprotected.
+5. NEVER invent artificial revenue or fake cash flows. If cumulative net cash capacity is insufficient to retire the full principal, still compute the mathematical repayment path down to 0.00 in the final year and clearly state the funding gap / recommended horizon extension in "methodologySummary" and year "rationale".
+6. Keep methodologySummary <= 40 words and each year rationale <= 14 words.`;
+
 interface InFlightTask<T> {
   promise: Promise<T>;
   listeners: Set<(evt: { phase: string; message: string; model?: string; attempt?: number }) => void>;
@@ -452,12 +463,14 @@ async function startServer() {
   const excelParseCache = new Map<string, CacheEntry<Record<string, unknown>>>();
   const excelReportGenCache = new Map<string, CacheEntry<Record<string, unknown>>>();
   const reconciliationCache = new Map<string, CacheEntry<Record<string, unknown>>>();
+  const projLoanRecommendCache = new Map<string, CacheEntry<Record<string, unknown>>>();
   const ocrInFlight = new Map<string, InFlightTask<Record<string, unknown>>>();
   const loanAdjInFlight = new Map<string, InFlightTask<Record<string, unknown>>>();
   const periodAnalysisInFlight = new Map<string, Promise<Record<string, unknown>>>();
   const excelParseInFlight = new Map<string, Promise<Record<string, unknown>>>();
   const excelReportGenInFlight = new Map<string, Promise<Record<string, unknown>>>();
   const reconciliationInFlight = new Map<string, Promise<Record<string, unknown>>>();
+  const projLoanRecommendInFlight = new Map<string, Promise<Record<string, unknown>>>();
 
   app.use(express.json({ limit: '25mb' }));
 
@@ -2245,6 +2258,255 @@ async function startServer() {
           reconciliationInFlight.delete(cacheKey);
         });
         reconciliationInFlight.set(cacheKey, pending);
+      }
+
+      const result = await pending;
+      return res.json(result);
+    } catch (err) {
+      if (err instanceof AIExhaustedError) {
+        return res.status(err.status).json({
+          error: err.message,
+          retryable: err.retryable,
+          attemptsCount: err.attemptsCount,
+          modelsTried: err.modelsTried,
+        });
+      }
+      const classified = classifyGeminiError(err);
+      return res.status(classified.status).json({
+        error: classified.userMessage,
+        retryable: classified.retryable,
+      });
+    }
+  });
+
+  // Server-side AI Gradual Projected Long-Term Loan Repayment Schedule Recommendation
+  app.post('/api/projected-loan-repayment/recommend', async (req, res) => {
+    try {
+      const apiKey = process.env.GEMINI_API_KEY;
+      if (!apiKey) {
+        return res.status(503).json({
+          error:
+            'GEMINI_API_KEY is not configured. Open Settings > Secrets to enable AI-assisted loan repayment schedule recommendations.',
+          retryable: false,
+        });
+      }
+
+      const body = req.body as Record<string, unknown> | undefined;
+      if (!body || typeof body !== 'object') {
+        return res.status(400).json({ error: 'Invalid request body for projected loan repayment recommendation.', retryable: false });
+      }
+
+      const openingLongTermLoan = Math.max(0, Number(body.openingLongTermLoan) || 0);
+      const applicableInterestRatePct = Math.max(0, Number(body.applicableInterestRatePct) || 0);
+      const openingCash = Number(body.openingCash) || 0;
+      const rawYears = Array.isArray(body.projectedYears) ? body.projectedYears : [];
+      if (rawYears.length === 0) {
+        return res.status(400).json({ error: 'At least one projected year is required.', retryable: false });
+      }
+
+      const r2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
+      const sanitizedYears = rawYears
+        .filter((y): y is Record<string, unknown> => Boolean(y && typeof y === 'object'))
+        .map(y => ({
+          year: Math.trunc(Number(y.year)),
+          projectedRevenue: r2(Number(y.projectedRevenue) || 0),
+          projectedEbitda: r2(Number(y.projectedEbitda) || 0),
+          preFinancingOcf: r2(Number(y.preFinancingOcf) || 0),
+          projectedCapex: Math.max(0, r2(Number(y.projectedCapex) || 0)),
+          projectedDividends: Math.max(0, r2(Number(y.projectedDividends) || 0)),
+          authorizedAdditions: Math.max(0, r2(Number(y.authorizedAdditions) || 0)),
+          capitalizedInterest: Math.max(0, r2(Number(y.capitalizedInterest) || 0)),
+          shortTermBorrowings: Math.max(0, r2(Number(y.shortTermBorrowings) || 0)),
+          isScheduleLocked: Boolean(y.isScheduleLocked),
+          isUserProtected: Boolean(y.isUserProtected),
+          lockedClosingLt: y.lockedClosingLt !== undefined ? Math.max(0, r2(Number(y.lockedClosingLt) || 0)) : undefined,
+          currentLtRepayment: Math.max(0, r2(Number(y.currentLtRepayment) || 0)),
+        }))
+        .filter(y => Number.isInteger(y.year) && y.year >= 1980 && y.year <= 2150)
+        .sort((a, b) => a.year - b.year);
+
+      if (sanitizedYears.length === 0) {
+        return res.status(400).json({ error: 'No valid projected years were provided.', retryable: false });
+      }
+
+      const companyProfile = body.companyProfile && typeof body.companyProfile === 'object' ? body.companyProfile : {};
+      const assumptions = body.assumptions && typeof body.assumptions === 'object' ? body.assumptions : {};
+
+      const compactInput = JSON.stringify({
+        companyProfile,
+        assumptions,
+        openingLongTermLoan,
+        applicableInterestRatePct,
+        openingCash,
+        finalProjectedYearMustBeZero: sanitizedYears[sanitizedYears.length - 1].year,
+        projectedYears: sanitizedYears,
+      });
+
+      const cacheKey = hashPayload(compactInput);
+      const cached = getCachedEntry(projLoanRecommendCache, cacheKey);
+      if (cached) {
+        return res.json({
+          ...cached,
+          generatedAt: new Date().toISOString(),
+        });
+      }
+
+      let pending = projLoanRecommendInFlight.get(cacheKey);
+      if (!pending) {
+        pending = (async (): Promise<Record<string, unknown>> => {
+          const ai = getGeminiClient(apiKey);
+          const responseSchema = {
+            type: Type.OBJECT,
+            properties: {
+              methodologySummary: { type: Type.STRING },
+              years: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    year: { type: Type.INTEGER },
+                    recommendedLtRepayment: { type: Type.NUMBER },
+                    rationale: { type: Type.STRING },
+                  },
+                  required: ['year', 'recommendedLtRepayment', 'rationale'],
+                },
+              },
+            },
+            required: ['methodologySummary', 'years'],
+          };
+
+          const resilient = await executeResilientGeminiTask({
+            models: AI_FALLBACK_CHAIN,
+            maxRetriesPerModel: 2,
+            invoke: async (model, stripThinking) => {
+              const config: Record<string, unknown> = {
+                systemInstruction: PROJECTED_LOAN_REPAY_SYSTEM_INSTRUCTION,
+                responseMimeType: 'application/json',
+                responseSchema,
+              };
+              if (!stripThinking) {
+                config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+              }
+
+              const response = await withTimeout(
+                ai.models.generateContent({
+                  model,
+                  contents: `Recommend a realistic, cash-capacity-aligned annual Long-Term Loan repayment schedule across projected years [${sanitizedYears.map(y => y.year).join(',')}] reducing opening balance ${openingLongTermLoan} smoothly to 0.00 in FY ${sanitizedYears[sanitizedYears.length - 1].year}.\n\nINPUT:\n${compactInput}`,
+                  config,
+                }),
+                LOAN_ATTEMPT_TIMEOUT_MS,
+                model
+              );
+
+              const rawText = (response.text ?? '{}').trim();
+              const parsed = JSON.parse(rawText) as {
+                methodologySummary?: unknown;
+                years?: Array<{
+                  year?: unknown;
+                  recommendedLtRepayment?: unknown;
+                  rationale?: unknown;
+                }>;
+              };
+
+              if (typeof parsed.methodologySummary !== 'string' || !parsed.methodologySummary.trim()) {
+                throw new Error('Incomplete AI response: missing methodologySummary.');
+              }
+              if (!Array.isArray(parsed.years) || parsed.years.length === 0) {
+                throw new Error('Incomplete AI response: missing projected years repayment recommendations.');
+              }
+
+              const aiByYear = new Map<number, { repay: number; rationale: string }>();
+              for (const item of parsed.years) {
+                if (!item || typeof item !== 'object') continue;
+                const yr = Math.trunc(Number(item.year));
+                const rep = Number(item.recommendedLtRepayment);
+                if (Number.isInteger(yr) && Number.isFinite(rep)) {
+                  aiByYear.set(yr, {
+                    repay: Math.max(0, r2(rep)),
+                    rationale: typeof item.rationale === 'string' ? item.rationale.trim() : '',
+                  });
+                }
+              }
+
+              // Deterministically verify & reconcile every projected year sequentially so closing LT reaches 0.00 in final unprotected year
+              const verifiedYears: Array<{
+                year: number;
+                openingLongTermLoan: number;
+                authorizedAdditionalBorrowings: number;
+                recommendedLtRepayment: number;
+                closingLongTermLoan: number;
+                rationale: string;
+              }> = [];
+
+              let runningLT = openingLongTermLoan;
+              const lastUnprotectedIdx = sanitizedYears.reduce(
+                (acc, y, i) => (!y.isScheduleLocked && !y.isUserProtected ? i : acc),
+                -1
+              );
+
+              for (let i = 0; i < sanitizedYears.length; i++) {
+                const y = sanitizedYears[i];
+                const avail = Math.max(0, r2(runningLT + y.authorizedAdditions + y.capitalizedInterest));
+                const aiRec = aiByYear.get(y.year);
+
+                let repay = 0;
+                let closing = 0;
+                let rationale = aiRec?.rationale || 'Capacity-aligned gradual amortization.';
+
+                if (y.isScheduleLocked || y.isUserProtected) {
+                  if (y.lockedClosingLt !== undefined) {
+                    closing = Math.min(avail, Math.max(0, y.lockedClosingLt));
+                    repay = Math.max(0, r2(avail - closing));
+                  } else {
+                    repay = Math.min(avail, y.currentLtRepayment);
+                    closing = Math.max(0, r2(avail - repay));
+                  }
+                  rationale = y.isScheduleLocked
+                    ? 'Preserved locked Repayment Schedule obligation.'
+                    : 'Preserved protected user-entered loan figure.';
+                } else if (i === lastUnprotectedIdx) {
+                  repay = avail;
+                  closing = 0;
+                  rationale = aiRec?.rationale || `Final terminal settlement reducing Long-Term Loan to 0.00 (NIL) in FY ${y.year}.`;
+                } else {
+                  const candidate = aiRec ? aiRec.repay : Math.round(avail / Math.max(1, sanitizedYears.length - i));
+                  repay = Math.min(avail, Math.max(0, r2(candidate)));
+                  closing = Math.max(0, r2(avail - repay));
+                }
+
+                verifiedYears.push({
+                  year: y.year,
+                  openingLongTermLoan: runningLT,
+                  authorizedAdditionalBorrowings: y.authorizedAdditions,
+                  recommendedLtRepayment: repay,
+                  closingLongTermLoan: closing,
+                  rationale,
+                });
+                runningLT = closing;
+              }
+
+              const finalRow = verifiedYears[verifiedYears.length - 1];
+              return {
+                methodologySummary: parsed.methodologySummary.trim(),
+                isFinalProjectedYearNil: finalRow ? Math.abs(finalRow.closingLongTermLoan) < 0.05 : true,
+                deterministicVerified: true,
+                years: verifiedYears,
+              };
+            },
+          });
+
+          const payload: Record<string, unknown> = {
+            ...resilient.value,
+            generatedAt: new Date().toISOString(),
+            modelUsed: resilient.modelUsed,
+            fallbackUsed: resilient.fallbackUsed,
+          };
+          setCachedEntry(projLoanRecommendCache, cacheKey, payload);
+          return payload;
+        })().finally(() => {
+          projLoanRecommendInFlight.delete(cacheKey);
+        });
+        projLoanRecommendInFlight.set(cacheKey, pending);
       }
 
       const result = await pending;

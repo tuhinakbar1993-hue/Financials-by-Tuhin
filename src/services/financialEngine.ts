@@ -27,6 +27,10 @@ import {
   FinalZeroBalanceValidation,
   AILoanAdjustmentResult,
   AILoanAdjustmentYearPlan,
+  ProjectedLoanYearPlan,
+  LoanRepaymentCapacityAssessment,
+  ProjectedLongTermLoanPlan,
+  ProtectedUserInputEntry,
 } from '../types/financial';
 
 export interface StatementCalculationOptions {
@@ -1609,15 +1613,23 @@ export function recalculateAllYearsWithUpdatedDriver(
     const isTerminalZeroProj =
       existing.isProjected &&
       i === currentYears.length - 1 &&
-      existing.longTermBorrowings === 0 &&
-      !existing.isScheduleLocked;
+      !existing.isScheduleLocked &&
+      driver !== 'longTermBorrowings';
 
     const recomputed = deriveDependentFinancials(
       updatedDrivers,
       prevYearObj,
       assumptions,
       existingOverride,
-      isTerminalZeroProj ? { targetClosingLT: 0 } : undefined
+      isTerminalZeroProj
+        ? {
+            targetClosingLT: 0,
+            targetShortTermBorrowings: existing.hasCustomShortTermBorrowings
+              ? existing.shortTermBorrowings
+              : prevYearObj?.shortTermBorrowings ?? existing.shortTermBorrowings,
+            targetFinancingProceeds: existing.authorizedAdditionalBorrowings ?? 0,
+          }
+        : undefined
     );
     result.push(recomputed);
   }
@@ -1649,7 +1661,11 @@ export function deriveDependentFinancials(
   prevYear: YearDataInput | null,
   assumptions: ProjectionAssumptions,
   existingFullYear?: Partial<YearDataInput>,
-  projectionOptions?: { targetClosingLT?: number }
+  projectionOptions?: {
+    targetClosingLT?: number;
+    targetShortTermBorrowings?: number;
+    targetFinancingProceeds?: number;
+  }
 ): YearDataInput {
   const {
     year,
@@ -1957,10 +1973,23 @@ export function deriveDependentFinancials(
         ? Math.max(0, prevYear.longTermBorrowings - absRepayment + Math.round(financingProceedsBorrowings * 0.4))
         : (existingFullYear?.longTermBorrowings ?? Math.max(8000, absRepayment * 4));
     } else if (projectionOptions?.targetClosingLT !== undefined) {
-      longTermBorrowings = Math.max(0, Math.round(projectionOptions.targetClosingLT));
-      const netDebtChange = financingProceedsBorrowings - absRepayment;
-      const targetTotalDebt = Math.max(longTermBorrowings, prevTotalDebt + netDebtChange);
-      shortTermBorrowings = Math.max(0, targetTotalDebt - longTermBorrowings);
+      longTermBorrowings = Math.max(0, r2(projectionOptions.targetClosingLT));
+      const authorizedAdd = Math.max(
+        0,
+        r2(
+          projectionOptions.targetFinancingProceeds ??
+            existingFullYear?.authorizedAdditionalBorrowings ??
+            0
+        )
+      );
+      shortTermBorrowings =
+        projectionOptions.targetShortTermBorrowings !== undefined
+          ? Math.max(0, r2(projectionOptions.targetShortTermBorrowings))
+          : prevYear
+          ? Math.max(0, r2(prevST))
+          : Math.max(2500, Math.round(salesRevenue * 0.06));
+      const stDelta = prevYear ? r2(shortTermBorrowings - prevST) : 0;
+      financingProceedsBorrowings = r2(authorizedAdd + Math.max(0, stDelta));
     } else {
       const netDebtChange = financingProceedsBorrowings - absRepayment;
       const targetTotalDebt = Math.max(0, prevTotalDebt + netDebtChange);
@@ -2263,6 +2292,9 @@ export function generateYearDataForTargetYear(
 }
 
 // Generate Projected Years based on selectedProjectedYears (or projectedYearsCount)
+// Automatically distributes Long-Term Loan repayments gradually across all projected years
+// proportionate to projected EBITDA / Cash Flow repayment capacity, closing at exactly 0.00 (NIL)
+// in the final selected projected year while dynamically recalibrating Interest, NPAT, Equity & Ratios.
 export function generateProjectedYears(
   baseInput: YearDataInput,
   assumptions: ProjectionAssumptions
@@ -2271,49 +2303,192 @@ export function generateProjectedYears(
     ? [...assumptions.selectedProjectedYears].sort((a, b) => a - b)
     : Array.from({ length: Math.max(1, assumptions.projectedYearsCount) }, (_, i) => baseInput.year + i + 1);
 
+  if (targetYears.length === 0) return [];
+
+  // Zero-seed Clean Case guard: preserve blank slate cleanly
+  if (
+    baseInput.salesRevenue === 0 &&
+    baseInput.netProfit === 0 &&
+    baseInput.closingInventory === 0 &&
+    baseInput.fixedAssetsGross === 0 &&
+    baseInput.longTermBorrowings === 0 &&
+    baseInput.shortTermBorrowings === 0 &&
+    baseInput.financeCost === 0 &&
+    baseInput.repaymentOfBorrowings === 0
+  ) {
+    return targetYears.map((yr) => ({
+      ...createZeroHistoricalInputs([yr])[0],
+      isProjected: true,
+    }));
+  }
+
+  // Pass 1: Build continuous timeline (including any skipped intermediate years) to evaluate realistic
+  // operating cash flow & EBITDA capacity per projected period before allocating LT loan amortization.
+  const firstYear = targetYears[0];
+  const lastYear = targetYears[targetYears.length - 1];
+  const continuousTimeline: number[] = [];
+  for (let yr = Math.max(baseInput.year + 1, firstYear); yr <= lastYear; yr++) {
+    continuousTimeline.push(yr);
+  }
+  if (continuousTimeline.length === 0) {
+    continuousTimeline.push(...targetYears);
+  }
+
+  const prelimDriversByYear: Record<number, ReturnType<typeof generateAutomaticPrimaryDrivers>> = {};
+  const prelimFullByYear: Record<number, YearDataInput> = {};
+  const capacityWeights: number[] = [];
+
+  let tempPrev = baseInput;
+  for (let i = 0; i < continuousTimeline.length; i++) {
+    const yr = continuousTimeline[i];
+    const remainingProjYears = continuousTimeline.length - i;
+    const isFinal = i === continuousTimeline.length - 1;
+    const drivers = generateAutomaticPrimaryDrivers(tempPrev, assumptions, yr, i + 1, {
+      remainingProjYears,
+      isFinalProjectedYear: isFinal,
+    });
+    const prelimYear = deriveDependentFinancials(drivers, tempPrev, assumptions, undefined, {
+      targetClosingLT: Math.max(0, r2(tempPrev.longTermBorrowings * ((remainingProjYears - 1) / Math.max(1, remainingProjYears)))),
+      targetShortTermBorrowings: baseInput.shortTermBorrowings,
+      targetFinancingProceeds: 0,
+    });
+
+    prelimDriversByYear[yr] = drivers;
+    prelimFullByYear[yr] = prelimYear;
+
+    // Estimate pre-financing operating cash capacity for year yr
+    const prevInv = tempPrev.closingInventory;
+    const prevRec = tempPrev.tradeReceivables;
+    const prevOthRec = tempPrev.otherReceivables;
+    const prevOthCa = tempPrev.otherCurrentAssets;
+    const prevPay = tempPrev.tradePayables;
+    const prevOthPay = tempPrev.otherPayables;
+    const wcDelta =
+      -(prelimYear.closingInventory - prevInv) -
+      (prelimYear.tradeReceivables - prevRec) -
+      (prelimYear.otherReceivables - prevOthRec) -
+      (prelimYear.otherCurrentAssets - prevOthCa) +
+      (prelimYear.tradePayables - prevPay) +
+      (prelimYear.otherPayables - prevOthPay);
+    const prevGross = tempPrev.fixedAssetsGross;
+    const depEst = Math.round(((prevGross + prelimYear.fixedAssetsGross) / 2) * ((prelimYear.depreciationRate || assumptions.depreciationRatePct || 10) / 100));
+    const ebitdaEst = Math.max(0, prelimYear.salesRevenue - prelimYear.costOfSales - prelimYear.operatingExpenses);
+    const preTaxProfitEst = Math.max(0, ebitdaEst - depEst);
+    const estTax = Math.round(preTaxProfitEst * ((assumptions.taxRatePct || 25) / 100));
+    const preFinFreeCash = Math.max(1, ebitdaEst + wcDelta - estTax - prelimYear.fixedAssetsAdditions);
+
+    // Smooth sculpted repayment weight: grows slightly with business capacity & mild non-uniformity, avoiding end-year cliff spikes
+    const progressFrac = continuousTimeline.length > 1 ? i / (continuousTimeline.length - 1) : 1;
+    const sculptFactor = (0.76 + 0.48 * progressFrac) * (1 + deterministicAnnualWave(yr, 15) * 0.075);
+    const capBase = Math.max(ebitdaEst * 0.35, preFinFreeCash);
+    capacityWeights.push(Math.max(1, capBase * sculptFactor));
+
+    tempPrev = prelimYear;
+  }
+
+  // Allocate opening Long-Term Borrowings across the continuous timeline so final projected year closes at 0.00
+  const openingLT = Math.max(0, baseInput.longTermBorrowings);
+  const totalWeight = capacityWeights.reduce((s, w) => s + w, 0) || 1;
+  const ltRepaidByTimelineIdx: number[] = [];
+  let remainingLT = openingLT;
+
+  for (let i = 0; i < continuousTimeline.length; i++) {
+    const isLast = i === continuousTimeline.length - 1;
+    if (remainingLT <= 0) {
+      ltRepaidByTimelineIdx.push(0);
+      continue;
+    }
+    if (isLast) {
+      ltRepaidByTimelineIdx.push(r2(remainingLT));
+      remainingLT = 0;
+    } else {
+      const remStepsAfter = continuousTimeline.length - 1 - i;
+      const rawShare = Math.round((openingLT * capacityWeights[i]) / totalWeight);
+      // Ensure strictly non-negative, gradual reduction while leaving a realistic slice for remaining years
+      const minStep = openingLT > continuousTimeline.length * 10 ? Math.max(1, Math.round((remainingLT / (remStepsAfter + 1)) * 0.55)) : 0;
+      const maxStep = Math.max(0, remainingLT - minStep * 0.4);
+      const cleanStep = Math.min(remainingLT, Math.max(minStep, Math.min(Math.round(maxStep), rawShare)));
+      ltRepaidByTimelineIdx.push(cleanStep);
+      remainingLT = Math.max(0, r2(remainingLT - cleanStep));
+    }
+  }
+
+  // Pass 2: Materialize every year cleanly with exact declining Finance Cost @ loanInterestRatePct,
+  // synchronized Cash Flow Repayment of Borrowings, and steady revolving Short-Term Borrowings (no phantom ST bloat).
+  const targetLoanRate = clampVal((assumptions.loanInterestRatePct ?? 15.5) / 100, 0, 0.38);
+  const taxRateFrac = clampVal((assumptions.taxRatePct ?? 25) / 100, 0, 0.6);
+  const targetYearSet = new Set(targetYears);
   const projected: YearDataInput[] = [];
   let prevYear = baseInput;
-  let stepCounter = 0;
+  let pendingSkippedRepayment = 0;
 
-  for (let yIdx = 0; yIdx < targetYears.length; yIdx++) {
-    const yearNum = targetYears[yIdx];
-    const remainingProjYears = targetYears.length - yIdx;
-    const isFinalProjectedYear = yIdx === targetYears.length - 1;
-    const step = Math.max(1, yearNum - prevYear.year);
-    let tempPrev = prevYear;
-    if (step > 1) {
-      for (let s = 1; s < step; s++) {
-        stepCounter += 1;
-        const midDrivers = generateAutomaticPrimaryDrivers(
-          tempPrev,
-          assumptions,
-          prevYear.year + s,
-          stepCounter,
-          { remainingProjYears: remainingProjYears + (step - s), isFinalProjectedYear: false }
-        );
-        const midTargetLT = Math.max(
-          0,
-          Math.round(tempPrev.longTermBorrowings * Math.max(0, (remainingProjYears + step - s - 1) / Math.max(1, remainingProjYears + step - s)))
-        );
-        tempPrev = deriveDependentFinancials(midDrivers, tempPrev, assumptions, undefined, {
-          targetClosingLT: midTargetLT,
-        });
-      }
+  for (let i = 0; i < continuousTimeline.length; i++) {
+    const yr = continuousTimeline[i];
+    const ltRepayThisTimelineStep = ltRepaidByTimelineIdx[i];
+    if (!targetYearSet.has(yr)) {
+      pendingSkippedRepayment = r2(pendingSkippedRepayment + ltRepayThisTimelineStep);
+      continue;
     }
-    stepCounter += 1;
-    const finalDrivers = generateAutomaticPrimaryDrivers(
-      tempPrev,
-      assumptions,
-      yearNum,
-      stepCounter,
-      { remainingProjYears, isFinalProjectedYear }
-    );
-    const targetClosingLT = isFinalProjectedYear
+
+    const isLastSelected = yr === targetYears[targetYears.length - 1];
+    const effectiveLtRepaid = isLastSelected
+      ? Math.max(0, r2(prevYear.longTermBorrowings))
+      : Math.min(prevYear.longTermBorrowings, r2(ltRepayThisTimelineStep + pendingSkippedRepayment));
+    pendingSkippedRepayment = 0;
+
+    const targetClosingLT = isLastSelected
       ? 0
-      : Math.max(0, Math.round(prevYear.longTermBorrowings - Math.min(prevYear.longTermBorrowings, Math.round(finalDrivers.repaymentOfBorrowings * 0.78))));
-    const fullYear = deriveDependentFinancials(finalDrivers, prevYear, assumptions, undefined, {
-      targetClosingLT,
-    });
+      : Math.max(0, r2(prevYear.longTermBorrowings - effectiveLtRepaid));
+
+    // Preserve steady working capital revolving Short-Term Borrowings (no uncontrolled compounding)
+    const targetST = Math.max(0, r2(prevYear.shortTermBorrowings));
+    const prelimD = prelimDriversByYear[yr];
+    const prelimFull = prelimFullByYear[yr];
+
+    // Recalculate Finance Cost dynamically on declining average total debt @ configured loanInterestRatePct
+    const avgLT = (prevYear.longTermBorrowings + targetClosingLT) / 2;
+    const avgDebt = avgLT + targetST;
+    const rateWave = targetLoanRate > 0 ? varyBounded(targetLoanRate, yr, 14, Math.min(0.008, targetLoanRate * 0.045), Math.max(0.005, targetLoanRate * 0.88), Math.min(0.42, targetLoanRate * 1.12)) : 0;
+    const updatedFinanceCost = avgDebt > 0 && rateWave > 0 ? Math.max(0, Math.round(avgDebt * rateWave)) : 0;
+
+    // Keep operating profitability (EBITDA/EBIT) intact while letting lower Finance Cost flow to PBT -> Tax -> NPAT
+    const prevGross = prevYear.fixedAssetsGross;
+    const prevDepRate = prevYear.depreciationRate || assumptions.depreciationRatePct || 10;
+    const gGrossFA = prevGross > 0 ? yoyPct(prelimD.fixedAssetsGross, prevGross) : null;
+    const prevOpeningGrossEst = Math.max(0, prevGross - (prevYear.fixedAssetsAdditions || 0) + (prevYear.fixedAssetsDisposals || 0));
+    const prevDepEst = prevGross > 0 ? Math.round(((prevOpeningGrossEst + prevGross) / 2) * (prevDepRate / 100)) : null;
+    const projDepRate = computeProjectedDepRatePct(
+      assumptions.depreciationRatePct || 10,
+      yr,
+      gGrossFA,
+      prevDepEst,
+      prevGross,
+      prelimD.fixedAssetsGross
+    );
+    const depEst = Math.round(((prevGross + prelimD.fixedAssetsGross) / 2) * (projDepRate / 100));
+    const ebit = prelimFull.salesRevenue - prelimFull.costOfSales - prelimFull.operatingExpenses - depEst;
+    const interestIncome = Math.round(prelimD.salesRevenue * computeInterestIncomeRate(yr, true));
+    const pbt = ebit + interestIncome - updatedFinanceCost;
+    const taxExp = pbt > 0 ? Math.round(pbt * taxRateFrac) : 0;
+    const updatedNetProfit = pbt - taxExp;
+
+    const fullYear = deriveDependentFinancials(
+      {
+        ...prelimD,
+        financeCost: updatedFinanceCost,
+        netProfit: updatedNetProfit,
+        repaymentOfBorrowings: effectiveLtRepaid,
+      },
+      prevYear,
+      assumptions,
+      undefined,
+      {
+        targetClosingLT,
+        targetShortTermBorrowings: targetST,
+        targetFinancingProceeds: 0,
+      }
+    );
+
     projected.push(fullYear);
     prevYear = fullYear;
   }
@@ -2389,12 +2564,18 @@ export function calculateScheduleOfFixedAssets(
     }
 
     const openingDep = ovTotalDepOpen ?? (isFirst ? baseAccumDep : prevBaseClosingDep);
-    const depCharge =
+    const rawDepCharge =
       ovTotalDepCharge ?? Math.round(((openingCost + closingCost) / 2) * (input.depreciationRate / 100));
     const depDisposals =
       ovTotalDepDisp ?? Math.round(disposals * computeDepDisposalsRatio(input.year, input.isProjected));
+    const canCapDepreciation =
+      ovTotalDepCharge === undefined && ovTotalDepClose === undefined && ovTotalNBV === undefined;
+    const maxDepreciableCharge = canCapDepreciation
+      ? Math.max(0, r2(closingCost - Math.max(0, openingDep - depDisposals)))
+      : Infinity;
+    const depCharge = Math.min(rawDepCharge, maxDepreciableCharge);
     const closingDep =
-      ovTotalDepClose ?? Math.max(0, openingDep + depCharge - depDisposals);
+      ovTotalDepClose ?? Math.max(0, r2(openingDep + depCharge - depDisposals));
     const netBookValue = ovTotalNBV ?? Math.max(0, r2(closingCost - closingDep));
 
     prevBaseClosingCost = closingCost;
@@ -2701,9 +2882,11 @@ export function calculateIncomeStatement(
       disposals = Math.max(0, openingCost - closingCost);
     }
     const openingDep = isFirst ? Math.round(firstGross * 0.35) : prevBaseClosingDep;
-    const depCharge = Math.round(((openingCost + closingCost) / 2) * (input.depreciationRate / 100));
+    const rawDepCharge = Math.round(((openingCost + closingCost) / 2) * (input.depreciationRate / 100));
     const depDisposals = Math.round(disposals * computeDepDisposalsRatio(input.year, input.isProjected));
-    const closingDep = Math.max(0, openingDep + depCharge - depDisposals);
+    const maxDepreciableCharge = Math.max(0, r2(closingCost - Math.max(0, openingDep - depDisposals)));
+    const depCharge = Math.min(rawDepCharge, maxDepreciableCharge);
+    const closingDep = Math.max(0, r2(openingDep + depCharge - depDisposals));
     prevBaseClosingCost = closingCost;
     prevBaseClosingDep = closingDep;
     return depCharge;
@@ -3490,7 +3673,10 @@ export function calculateBalanceSheet(
       r2(tradePayables + otherPayables + shortTermBorrowings + currentTaxPayable + customCurrentLiab);
 
     const legacyOtherNclOverride = getCellOverride(cellOverrides, 'bs', 'otherNonCurrentLiabilities', input.year);
-    const transferredNonCurrentLiab = legacyOtherNclOverride ?? reclassifiedNonCurrentLiab;
+    const skipSilentReclassOnSettledProjLT =
+      input.isProjected && input.longTermBorrowings === 0 && legacyOtherNclOverride === undefined;
+    const transferredNonCurrentLiab =
+      legacyOtherNclOverride ?? (skipSilentReclassOnSettledProjLT ? 0 : reclassifiedNonCurrentLiab);
     const baseLongTermBorrowingsWithReclass = r2(input.longTermBorrowings + transferredNonCurrentLiab);
     const longTermBorrowings = vis('bs_longTermBorrowings')
       ? getCellOverride(cellOverrides, 'bs', 'longTermBorrowings', input.year) ?? baseLongTermBorrowingsWithReclass
@@ -4962,9 +5148,21 @@ export function buildProjectedFormatData(
       : prevBS
       ? prevBS.longTermBorrowings
       : Math.max(0, r2(longTermLoan + repaymentOfBorrowings - cfLoanReceived - (inp.capitalizedInterest ?? 0)));
-    const note7LoanAdded = cfLoanReceived;
+    const note7LoanAdded =
+      inp.authorizedAdditionalBorrowings !== undefined
+        ? r2(inp.authorizedAdditionalBorrowings)
+        : isFirstProjectedYear && !hasUploadedLoanProceeds
+        ? 0
+        : r2(Math.min(cfLoanReceived, Math.max(0, longTermLoan + repaymentOfBorrowings - note7LoanOpening - (inp.capitalizedInterest ?? 0))));
     const note7CapitalizedInterest = r2(inp.capitalizedInterest ?? 0);
-    const note7LoanRepaid = repaymentOfBorrowings;
+    const note7ExactLtRepaid = Math.max(
+      0,
+      r2(note7LoanOpening + note7LoanAdded + note7CapitalizedInterest - longTermLoan)
+    );
+    const note7LoanRepaid =
+      Math.abs(repaymentOfBorrowings - note7ExactLtRepaid) < 0.05
+        ? repaymentOfBorrowings
+        : note7ExactLtRepaid;
 
     const cfNetCashIncrease = hasUploadedProjCF
       ? cf.netChangeInCash
@@ -7852,4 +8050,790 @@ export function computeComprehensiveLoanIntegration(params: {
   };
 }
 
+// ---------------- PROJECTED LONG-TERM LOAN GRADUAL AMORTIZATION & CAPACITY ENGINE ---------------- //
+
+export interface ComputeGradualLoanPlanParams {
+  allYearsInputs: YearDataInput[];
+  assumptions: ProjectionAssumptions;
+  statementConfig?: StatementConfigItem[];
+  cellOverrides?: StatementCellOverrides;
+  protectedUserInputs?: Record<string, ProtectedUserInputEntry>;
+  customRepaymentsByYear?: Record<number, number>;
+  customRationalesByYear?: Record<number, string>;
+  mode?: ProjectedLongTermLoanPlan['mode'];
+  modelUsed?: string;
+  fallbackUsed?: boolean;
+  methodologySummary?: string;
+}
+
+const isDriverKeyProtectedLocal = (
+  yr: number,
+  field: string,
+  protectedUserInputs?: Record<string, ProtectedUserInputEntry>,
+  cellAliases?: string[],
+  cellOverrides?: StatementCellOverrides
+): boolean => {
+  if (!protectedUserInputs) return false;
+  if (protectedUserInputs[`driver:${yr}:${field}`]?.isProtected) return true;
+  if (cellAliases) {
+    for (const alias of cellAliases) {
+      if (protectedUserInputs[`cell:${alias}:${yr}`]?.isProtected) return true;
+      if (cellOverrides?.[alias]?.[yr] !== undefined && protectedUserInputs[`cell:${alias}:${yr}`]?.isProtected) {
+        return true;
+      }
+    }
+  }
+  return false;
+};
+
+/**
+ * Evaluates and builds the year-by-year Projected Long-Term Loan gradual amortization schedule
+ * and Cash-Flow / EBITDA Repayment Capacity Assessment across any selected projection horizon.
+ */
+export function computeGradualProjectedLoanRepaymentPlan(
+  params: ComputeGradualLoanPlanParams
+): ProjectedLongTermLoanPlan {
+  const {
+    allYearsInputs,
+    assumptions,
+    statementConfig,
+    cellOverrides,
+    protectedUserInputs,
+    customRepaymentsByYear,
+    customRationalesByYear,
+    mode,
+    modelUsed,
+    fallbackUsed,
+    methodologySummary,
+  } = params;
+
+  const ordered = [...allYearsInputs].sort((a, b) => a.year - b.year);
+  const calcOpts: StatementCalculationOptions = { statementConfig, cellOverrides };
+  const faSched = calculateScheduleOfFixedAssets(ordered, calcOpts);
+  const incStmts = calculateIncomeStatement(ordered, faSched, calcOpts);
+  const cfStmts = calculateCashFlowStatement(ordered, incStmts, faSched, calcOpts);
+  const eqStmts = calculateEquityStatement(ordered, incStmts, calcOpts);
+  const bsStmts = calculateBalanceSheet(ordered, eqStmts, faSched, cfStmts, calcOpts, incStmts);
+
+  const histRows = ordered
+    .map((inp, idx) => ({ inp, idx }))
+    .filter(x => !x.inp.isProjected);
+  const projRows = ordered
+    .map((inp, idx) => ({ inp, idx }))
+    .filter(x => x.inp.isProjected);
+
+  const lastHist = histRows[histRows.length - 1];
+  const openingHistLT = lastHist
+    ? Math.max(0, r2(bsStmts[lastHist.idx]?.longTermBorrowings ?? lastHist.inp.longTermBorrowings ?? 0))
+    : 0;
+  const openingHistCash = lastHist
+    ? r2(cfStmts[lastHist.idx]?.closingCashCalculated ?? bsStmts[lastHist.idx]?.cashAndEquivalents ?? lastHist.inp.cashAndEquivalentsBS ?? 0)
+    : 0;
+
+  if (projRows.length === 0) {
+    return {
+      generatedAt: new Date().toISOString(),
+      mode: mode ?? 'capacity_weighted',
+      modelUsed,
+      fallbackUsed,
+      methodologySummary: methodologySummary || 'No projected years selected.',
+      capacityAssessment: {
+        openingLongTermLoan: openingHistLT,
+        totalAuthorizedAdditions: 0,
+        totalPrincipalToSettle: openingHistLT,
+        finalProjectedYear: lastHist?.inp.year ?? new Date().getFullYear(),
+        finalClosingLongTermLoan: openingHistLT,
+        isFinalYearNil: openingHistLT < 0.05,
+        isGraduallyDecreasing: true,
+        projectedYearsCount: 0,
+        cumulativePreFinanceOcf: 0,
+        cumulativeCapexAndDividends: 0,
+        cumulativeEstimatedInterest: 0,
+        cumulativeNetCapacityForPrincipal: 0,
+        capacitySurplusOrShortfall: r2(-openingHistLT),
+        hasCapacityShortfall: openingHistLT > 0.05,
+        shortfallYears: [],
+        minEbitdaDscr: 99.99,
+        minCashDscr: 99.99,
+        minProjectedClosingCash: openingHistCash,
+        recommendedMinHorizonYears: 1,
+        warnings: ['Select at least one projected financial year to schedule Long-Term Loan settlement.'],
+        userActionGuidance: ['Select projected years in the Horizon & Year Selection panel.'],
+      },
+      years: [],
+    };
+  }
+
+  const totalProjCount = projRows.length;
+  const anyScheduleLocked = projRows.some(p => Boolean(p.inp.isScheduleLocked));
+  const resolvedMode: ProjectedLongTermLoanPlan['mode'] =
+    mode ?? (anyScheduleLocked && !customRepaymentsByYear ? 'schedule_locked' : 'capacity_weighted');
+
+  const yearsPlan: ProjectedLoanYearPlan[] = [];
+  let runningLT = openingHistLT;
+  let runningCash = openingHistCash;
+  let cumulativePreFinanceOcf = 0;
+  let cumulativeCapexAndDividends = 0;
+  let cumulativeEstimatedInterest = 0;
+  let totalAuthorizedAdditions = 0;
+  let totalRepaidSum = 0;
+
+  const ratePct = clampVal(assumptions.loanInterestRatePct ?? 15.5, 0, 45);
+  const taxPct = clampVal(assumptions.taxRatePct ?? 25, 0, 60);
+
+  // Pre-compute total positive capacity across projected years for capacity share %
+  const rawPreFinCapacities = projRows.map(({ inp, idx }) => {
+    const inc = incStmts[idx];
+    const cf = cfStmts[idx];
+    const ebitda = r2((inc?.operatingProfit ?? 0) + (inc?.depreciationExpense ?? 0));
+    const preFinOcf = r2((cf?.netCashFromOperating ?? 0) - (cf?.financeCostPaid ?? -(inc?.financeCost ?? 0)));
+    const capex = Math.abs(cf?.purchasePPE ?? inp.fixedAssetsAdditions ?? 0);
+    return Math.max(1, r2(Math.max(ebitda * 0.4, preFinOcf - capex)));
+  });
+  const totalCapSum = rawPreFinCapacities.reduce((s, v) => s + v, 0) || 1;
+
+  for (let pIdx = 0; pIdx < projRows.length; pIdx++) {
+    const { inp, idx } = projRows[pIdx];
+    const inc = incStmts[idx];
+    const cf = cfStmts[idx];
+    const bs = bsStmts[idx];
+
+    const openLT = runningLT;
+    const authAdd = Math.max(0, r2(inp.authorizedAdditionalBorrowings ?? (inp.isProjected && pIdx > 0 ? 0 : 0)));
+    const capInt = Math.max(0, r2(inp.capitalizedInterest ?? 0));
+    totalAuthorizedAdditions = r2(totalAuthorizedAdditions + authAdd + capInt);
+
+    const isLast = pIdx === projRows.length - 1;
+    const isProtectedYear =
+      Boolean(inp.isScheduleLocked) ||
+      isDriverKeyProtectedLocal(inp.year, 'longTermBorrowings', protectedUserInputs, ['bs_longTermBorrowings'], cellOverrides) ||
+      isDriverKeyProtectedLocal(inp.year, 'repaymentOfBorrowings', protectedUserInputs, ['cf_repaymentOfBorrowings', 'cf_financingRepaymentBorrowings'], cellOverrides);
+
+    let ltRepay = 0;
+    let closingLT = 0;
+    if (customRepaymentsByYear && customRepaymentsByYear[inp.year] !== undefined && !inp.isScheduleLocked) {
+      const avail = Math.max(0, r2(openLT + authAdd + capInt));
+      ltRepay = isLast ? avail : Math.min(avail, Math.max(0, r2(customRepaymentsByYear[inp.year])));
+      closingLT = Math.max(0, r2(avail - ltRepay));
+    } else {
+      closingLT = Math.max(0, r2(bs?.longTermBorrowings ?? inp.longTermBorrowings ?? 0));
+      ltRepay = Math.max(0, r2(openLT + authAdd + capInt - closingLT));
+    }
+
+    const stDebt = Math.max(0, r2(bs?.shortTermBorrowings ?? inp.shortTermBorrowings ?? 0));
+    const avgDebt = r2((openLT + closingLT) / 2 + stDebt);
+    const estFinCost =
+      customRepaymentsByYear && customRepaymentsByYear[inp.year] !== undefined && !inp.isScheduleLocked && ratePct > 0
+        ? Math.max(0, Math.round(avgDebt * (ratePct / 100)))
+        : r2(inc?.financeCost ?? inp.financeCost ?? 0);
+
+    const ebitda = r2((inc?.operatingProfit ?? 0) + (inc?.depreciationExpense ?? 0));
+    // Reconstruct Pre-Financing OCF neutrally using actual statement cash flow excluding interest paid
+    const actualFinCostPaid = cf?.financeCostPaid ?? -(inc?.financeCost ?? 0);
+    const basePreFinOcf = r2((cf?.netCashFromOperating ?? 0) - actualFinCostPaid);
+    // Adjust tax delta if finance cost changed under a candidate custom repayment plan
+    const taxAdjForLowerInterest =
+      customRepaymentsByYear && customRepaymentsByYear[inp.year] !== undefined
+        ? r2(((inc?.financeCost ?? estFinCost) - estFinCost) * (taxPct / 100))
+        : 0;
+    const preFinOcf = r2(basePreFinOcf - taxAdjForLowerInterest);
+    const capex = Math.abs(cf?.purchasePPE ?? inp.fixedAssetsAdditions ?? 0);
+    const dividends = Math.abs(cf?.financingDividendsPaid ?? inp.dividendsPaid ?? 0);
+    const invInflow = r2((cf?.salePPE ?? 0) + (cf?.interestReceived ?? 0) + (cf?.dividendsReceived ?? 0));
+    const shareProc = r2(cf?.financingProceedsShares ?? inp.financingProceedsShares ?? 0);
+
+    const totalDebtService = r2(ltRepay + estFinCost);
+    const netCashAfterDebtService = r2(preFinOcf - totalDebtService);
+    const simClosingCash =
+      customRepaymentsByYear
+        ? r2(runningCash + preFinOcf - capex + invInflow + shareProc + authAdd - dividends - ltRepay - estFinCost)
+        : r2(cf?.closingCashCalculated ?? bs?.cashAndEquivalents ?? 0);
+
+    const ebitdaDscr = totalDebtService > 0 ? Number((ebitda / totalDebtService).toFixed(2)) : 99.99;
+    const cashDscr = totalDebtService > 0 ? Number((preFinOcf / totalDebtService).toFixed(2)) : 99.99;
+
+    let capacityStatus: ProjectedLoanYearPlan['capacityStatus'] = 'STRONG';
+    if (simClosingCash < -0.05 || (totalDebtService > 0 && (ebitdaDscr < 1.0 || cashDscr < 1.0))) {
+      capacityStatus = 'DEFICIT';
+    } else if (totalDebtService > 0 && (ebitdaDscr < 1.25 || cashDscr < 1.15)) {
+      capacityStatus = 'TIGHT';
+    } else if (totalDebtService > 0 && (ebitdaDscr < 1.5 || cashDscr < 1.35)) {
+      capacityStatus = 'ADEQUATE';
+    }
+
+    yearsPlan.push({
+      year: inp.year,
+      openingLongTermLoan: openLT,
+      authorizedAdditionalBorrowings: authAdd,
+      scheduledOrPlannedLtRepayment: ltRepay,
+      closingLongTermLoan: closingLT,
+      shortTermBorrowings: stDebt,
+      estimatedFinanceCost: estFinCost,
+      projectedEbitda: ebitda,
+      preFinancingOperatingCashFlow: preFinOcf,
+      projectedCapex: capex,
+      projectedDividends: dividends,
+      netCashAfterDebtService,
+      projectedClosingCash: simClosingCash,
+      ebitdaDscr,
+      cashDscr,
+      repaymentCapacitySharePct: Number(((rawPreFinCapacities[pIdx] / totalCapSum) * 100).toFixed(1)),
+      capacityStatus,
+      isScheduleLocked: Boolean(inp.isScheduleLocked),
+      isUserProtected: isProtectedYear,
+      rationale: customRationalesByYear?.[inp.year],
+    });
+
+    cumulativePreFinanceOcf = r2(cumulativePreFinanceOcf + preFinOcf + invInflow);
+    cumulativeCapexAndDividends = r2(cumulativeCapexAndDividends + capex + dividends);
+    cumulativeEstimatedInterest = r2(cumulativeEstimatedInterest + estFinCost);
+    totalRepaidSum = r2(totalRepaidSum + ltRepay);
+
+    runningLT = closingLT;
+    runningCash = simClosingCash;
+  }
+
+  const finalRow = yearsPlan[yearsPlan.length - 1];
+  const finalClosingLT = finalRow ? finalRow.closingLongTermLoan : openingHistLT;
+  const isFinalYearNil = Math.abs(finalClosingLT) < 0.05;
+
+  let isGraduallyDecreasing = true;
+  let prevClose = openingHistLT;
+  for (const r of yearsPlan) {
+    if (r.closingLongTermLoan < -0.05) {
+      isGraduallyDecreasing = false;
+      break;
+    }
+    if (r.closingLongTermLoan > prevClose + r.authorizedAdditionalBorrowings + 0.05 && !r.isScheduleLocked) {
+      isGraduallyDecreasing = false;
+      break;
+    }
+    prevClose = r.closingLongTermLoan;
+  }
+  if (openingHistLT > 0.05 && finalClosingLT >= openingHistLT - 0.05 && yearsPlan.every(r => r.authorizedAdditionalBorrowings === 0)) {
+    isGraduallyDecreasing = false;
+  }
+
+  const totalPrincipalToSettle = r2(openingHistLT + totalAuthorizedAdditions);
+  const cumulativeNetCapacityForPrincipal = r2(
+    Math.max(0, openingHistCash) + cumulativePreFinanceOcf - cumulativeCapexAndDividends - cumulativeEstimatedInterest
+  );
+  const capacitySurplusOrShortfall = r2(cumulativeNetCapacityForPrincipal - totalPrincipalToSettle);
+  const shortfallYears = yearsPlan
+    .filter(y => y.capacityStatus === 'DEFICIT')
+    .map(y => y.year);
+  const hasCapacityShortfall = shortfallYears.length > 0 || capacitySurplusOrShortfall < -1;
+
+  const activeDscrRows = yearsPlan.filter(y => y.scheduledOrPlannedLtRepayment + y.estimatedFinanceCost > 0);
+  const minEbitdaDscr = activeDscrRows.length > 0 ? Math.min(...activeDscrRows.map(y => y.ebitdaDscr)) : 99.99;
+  const minCashDscr = activeDscrRows.length > 0 ? Math.min(...activeDscrRows.map(y => y.cashDscr)) : 99.99;
+  const minProjectedClosingCash = yearsPlan.length > 0 ? Math.min(...yearsPlan.map(y => y.projectedClosingCash)) : openingHistCash;
+
+  const avgAnnualNetCapacity =
+    totalProjCount > 0
+      ? r2((cumulativePreFinanceOcf - cumulativeCapexAndDividends - cumulativeEstimatedInterest) / totalProjCount)
+      : 0;
+  const principalAfterCash = Math.max(0, totalPrincipalToSettle - Math.max(0, openingHistCash));
+  const recommendedMinHorizonYears =
+    avgAnnualNetCapacity > 1
+      ? Math.min(25, Math.max(totalProjCount, Math.ceil(principalAfterCash / avgAnnualNetCapacity)))
+      : Math.min(25, Math.max(totalProjCount + 3, 5));
+
+  const warnings: string[] = [];
+  const userActionGuidance: string[] = [];
+
+  if (!isFinalYearNil) {
+    warnings.push(
+      `Final projected year (FY ${finalRow.year}) still shows Long-Term Loan of ${finalClosingLT.toLocaleString(undefined, { maximumFractionDigits: 2 })} instead of 0.00 (NIL).`
+    );
+    userActionGuidance.push(
+      'Click "Apply Gradual Amortization (Final Year = 0.00)" or use AI Recommendation to schedule progressive principal reductions across projected years.'
+    );
+  }
+  if (!isGraduallyDecreasing) {
+    warnings.push('Long-Term Loan does not decrease progressively across all projected years.');
+  }
+  if (hasCapacityShortfall) {
+    const deficitNote =
+      capacitySurplusOrShortfall < -1
+        ? `Cumulative net cash capacity (${cumulativeNetCapacityForPrincipal.toLocaleString(undefined, { maximumFractionDigits: 0 })}) falls short of total principal (${totalPrincipalToSettle.toLocaleString(undefined, { maximumFractionDigits: 0 })}) by ${Math.abs(capacitySurplusOrShortfall).toLocaleString(undefined, { maximumFractionDigits: 0 })}.`
+        : `Cash flow or DSCR falls into deficit (< 1.00x or negative cash) in FY ${shortfallYears.join(', ')}.`;
+    warnings.push(
+      `Repayment Capacity Shortfall Warning: ${deficitNote} No artificial cash flows have been fabricated.`
+    );
+    userActionGuidance.push(
+      avgAnnualNetCapacity > 1
+        ? `Extend the projection horizon to at least ${recommendedMinHorizonYears} years so annual cash flows can settle ${totalPrincipalToSettle.toLocaleString(undefined, { maximumFractionDigits: 0 })} comfortably.`
+        : 'Projected operating cash flow after CapEx and taxes cannot service the current debt; review Revenue Growth, Gross Margin, CapEx %, Dividend Payout, or Equity Capital Injection.'
+    );
+    if (yearsPlan.some(y => y.projectedDividends > 0) && shortfallYears.length > 0) {
+      userActionGuidance.push('Reduce or suspend projected Dividend Payout Ratio (%) to retain cash for debt settlement.');
+    }
+  }
+
+  return {
+    generatedAt: new Date().toISOString(),
+    mode: resolvedMode,
+    modelUsed,
+    fallbackUsed,
+    methodologySummary:
+      methodologySummary ||
+      `Gradual Long-Term Loan principal reduction across ${totalProjCount} projected year(s) (${projRows[0].inp.year}–${finalRow.year}), amortizing ${openingHistLT.toLocaleString()} down to 0.00 (NIL) in FY ${finalRow.year}.`,
+    capacityAssessment: {
+      openingLongTermLoan: openingHistLT,
+      totalAuthorizedAdditions,
+      totalPrincipalToSettle,
+      finalProjectedYear: finalRow.year,
+      finalClosingLongTermLoan: finalClosingLT,
+      isFinalYearNil,
+      isGraduallyDecreasing,
+      projectedYearsCount: totalProjCount,
+      cumulativePreFinanceOcf,
+      cumulativeCapexAndDividends,
+      cumulativeEstimatedInterest,
+      cumulativeNetCapacityForPrincipal,
+      capacitySurplusOrShortfall,
+      hasCapacityShortfall,
+      shortfallYears,
+      minEbitdaDscr,
+      minCashDscr,
+      minProjectedClosingCash,
+      recommendedMinHorizonYears,
+      warnings,
+      userActionGuidance,
+    },
+    years: yearsPlan,
+  };
+}
+
+export interface ApplyProjectedLoanAmortizationParams {
+  allYearsInputs: YearDataInput[];
+  assumptions: ProjectionAssumptions;
+  protectedUserInputs?: Record<string, ProtectedUserInputEntry>;
+  customRepaymentsByYear?: Record<number, number>;
+}
+
+export interface ApplyProjectedLoanAmortizationResult {
+  updatedYears: YearDataInput[];
+  customProjectedOverridesPatch: Record<number, YearDataInput>;
+  blockedByProtectedKeys: string[];
+  changedYears: number[];
+}
+
+/**
+ * Safely applies gradual Long-Term Loan amortization down to 0.00 (NIL) in the final projected year
+ * across unprotected, non-schedule-locked projected years while preserving protected user inputs
+ * and keeping EBITDA, Interest, NPAT, Equity, Cash Flow, and Note 7.00 100% synchronized.
+ */
+export function applyProjectedLoanAmortizationToYears(
+  params: ApplyProjectedLoanAmortizationParams
+): ApplyProjectedLoanAmortizationResult {
+  const { allYearsInputs, assumptions, protectedUserInputs, customRepaymentsByYear } = params;
+  const ordered = [...allYearsInputs].sort((a, b) => a.year - b.year);
+  const histYears = ordered.filter(y => !y.isProjected);
+  const projYears = ordered.filter(y => y.isProjected);
+
+  if (projYears.length === 0) {
+    return {
+      updatedYears: ordered,
+      customProjectedOverridesPatch: {},
+      blockedByProtectedKeys: [],
+      changedYears: [],
+    };
+  }
+
+  const lastHist = histYears[histYears.length - 1];
+  const openingLT = Math.max(0, lastHist?.longTermBorrowings ?? 0);
+  const targetLoanRate = clampVal((assumptions.loanInterestRatePct ?? 15.5) / 100, 0, 0.45);
+  const blockedByProtectedKeys: string[] = [];
+
+  // Identify which projected years can be dynamically amortized vs locked/protected
+  const canModifyLt = projYears.map(y => {
+    if (y.isScheduleLocked) return false;
+    if (isDriverKeyProtectedLocal(y.year, 'longTermBorrowings', protectedUserInputs, ['bs_longTermBorrowings'])) {
+      return false;
+    }
+    return true;
+  });
+  const canModifyRepay = projYears.map(y => {
+    if (y.isScheduleLocked) return false;
+    if (
+      isDriverKeyProtectedLocal(y.year, 'repaymentOfBorrowings', protectedUserInputs, [
+        'cf_repaymentOfBorrowings',
+        'cf_financingRepaymentBorrowings',
+      ])
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  // Compute capacity weights for unprotected years so repayments scale smoothly with projected EBITDA / OCF headroom
+  const weights = projYears.map((y, idx) => {
+    const prev = idx === 0 ? lastHist : projYears[idx - 1];
+    const prevGross = prev ? prev.fixedAssetsGross : y.fixedAssetsGross;
+    const depEst = Math.round(((prevGross + y.fixedAssetsGross) / 2) * ((y.depreciationRate || assumptions.depreciationRatePct || 10) / 100));
+    const ebitda = Math.max(1, y.salesRevenue - y.costOfSales - y.operatingExpenses);
+    const estTax = Math.round(Math.max(0, ebitda - depEst) * ((y.taxRate || assumptions.taxRatePct || 25) / 100));
+    const baseCap = Math.max(ebitda * 0.4, ebitda - estTax - y.fixedAssetsAdditions);
+    const progressFrac = projYears.length > 1 ? idx / (projYears.length - 1) : 1;
+    const sculpt = (0.76 + 0.48 * progressFrac) * (1 + deterministicAnnualWave(y.year, 15) * 0.075);
+    return Math.max(1, baseCap * sculpt);
+  });
+
+  // Compute target closing LT and LT repayment for each projected year
+  const updatedProj: YearDataInput[] = [];
+  const changedYears: number[] = [];
+  let prevYear: YearDataInput | null = lastHist || null;
+  let remainingUnallocated = openingLT;
+
+  // Calculate fixed reductions on locked/protected years first so unprotected years absorb the exact remainder
+  const plannedLtRepayments: number[] = new Array(projYears.length).fill(0);
+
+  if (customRepaymentsByYear) {
+    let rem = openingLT;
+    for (let i = 0; i < projYears.length; i++) {
+      const y = projYears[i];
+      const authAdd = Math.max(0, r2(y.authorizedAdditionalBorrowings ?? 0));
+      const capInt = Math.max(0, r2(y.capitalizedInterest ?? 0));
+      const avail = Math.max(0, r2(rem + authAdd + capInt));
+      const isLast = i === projYears.length - 1;
+      if (!canModifyLt[i] || !canModifyRepay[i]) {
+        const lockedClosing = Math.max(0, r2(y.longTermBorrowings));
+        plannedLtRepayments[i] = Math.max(0, r2(avail - lockedClosing));
+        rem = lockedClosing;
+      } else if (isLast) {
+        plannedLtRepayments[i] = avail;
+        rem = 0;
+      } else {
+        const req = customRepaymentsByYear[y.year] !== undefined ? Math.max(0, r2(customRepaymentsByYear[y.year])) : 0;
+        const step = Math.min(avail, req);
+        plannedLtRepayments[i] = step;
+        rem = Math.max(0, r2(avail - step));
+      }
+    }
+  } else {
+    // First pass: tally locked/protected fixed years
+    let fixedRepayTotal = 0;
+    let totalAdditions = 0;
+    let modifiableWeightSum = 0;
+    for (let i = 0; i < projYears.length; i++) {
+      const y = projYears[i];
+      const authAdd = Math.max(0, r2(y.authorizedAdditionalBorrowings ?? 0));
+      const capInt = Math.max(0, r2(y.capitalizedInterest ?? 0));
+      totalAdditions = r2(totalAdditions + authAdd + capInt);
+      if (!canModifyLt[i] || !canModifyRepay[i]) {
+        const prevB = i === 0 ? openingLT : projYears[i - 1].longTermBorrowings;
+        const impliedRep = Math.max(0, r2(prevB + authAdd + capInt - y.longTermBorrowings));
+        fixedRepayTotal = r2(fixedRepayTotal + impliedRep);
+      } else {
+        modifiableWeightSum += weights[i];
+      }
+    }
+
+    const totalNeedToRepay = Math.max(0, r2(openingLT + totalAdditions - fixedRepayTotal));
+    let remNeed = totalNeedToRepay;
+    const lastModIdx = canModifyLt.reduce((acc, ok, idx) => (ok && canModifyRepay[idx] ? idx : acc), -1);
+
+    for (let i = 0; i < projYears.length; i++) {
+      const y = projYears[i];
+      const authAdd = Math.max(0, r2(y.authorizedAdditionalBorrowings ?? 0));
+      const capInt = Math.max(0, r2(y.capitalizedInterest ?? 0));
+      const avail = Math.max(0, r2(remainingUnallocated + authAdd + capInt));
+
+      if (!canModifyLt[i] || !canModifyRepay[i]) {
+        const lockedClosing = Math.max(0, r2(y.longTermBorrowings));
+        const rep = Math.max(0, r2(avail - lockedClosing));
+        plannedLtRepayments[i] = rep;
+        remainingUnallocated = lockedClosing;
+        if (i === projYears.length - 1 && lockedClosing > 0.05) {
+          if (y.isScheduleLocked) {
+            blockedByProtectedKeys.push(`schedule_lock:${y.year}:longTermBorrowings`);
+          } else {
+            blockedByProtectedKeys.push(`driver:${y.year}:longTermBorrowings`);
+          }
+        }
+      } else if (i === lastModIdx && i === projYears.length - 1) {
+        plannedLtRepayments[i] = avail;
+        remNeed = 0;
+        remainingUnallocated = 0;
+      } else {
+        const wShare = modifiableWeightSum > 0 ? weights[i] / modifiableWeightSum : 0;
+        const rawStep = Math.round(totalNeedToRepay * wShare);
+        const step = Math.min(avail, remNeed, Math.max(0, rawStep));
+        plannedLtRepayments[i] = step;
+        remNeed = Math.max(0, r2(remNeed - step));
+        remainingUnallocated = Math.max(0, r2(avail - step));
+      }
+    }
+  }
+
+  // Materialize each projected year preserving EBITDA & protected items
+  let simPrevLT = openingLT;
+  for (let i = 0; i < projYears.length; i++) {
+    const orig = projYears[i];
+    const authAdd = Math.max(0, r2(orig.authorizedAdditionalBorrowings ?? 0));
+    const capInt = Math.max(0, r2(orig.capitalizedInterest ?? 0));
+    const avail = Math.max(0, r2(simPrevLT + authAdd + capInt));
+    const ltRepay = plannedLtRepayments[i];
+    const targetLT = Math.max(0, r2(avail - ltRepay));
+
+    if (!canModifyLt[i] || !canModifyRepay[i]) {
+      updatedProj.push(orig);
+      simPrevLT = orig.longTermBorrowings;
+      prevYear = orig;
+      continue;
+    }
+
+    const targetST = orig.hasCustomShortTermBorrowings
+      ? Math.max(0, r2(orig.shortTermBorrowings))
+      : Math.max(0, r2(prevYear?.shortTermBorrowings ?? orig.shortTermBorrowings));
+    const isFinProtected = isDriverKeyProtectedLocal(
+      orig.year,
+      'financeCost',
+      protectedUserInputs,
+      ['income_financeCost', 'cf_adjFinanceCost', 'cf_financeCostPaid']
+    );
+    const isNpProtected = isDriverKeyProtectedLocal(
+      orig.year,
+      'netProfit',
+      protectedUserInputs,
+      ['income_netProfit', 'eq_netProfitForYear']
+    );
+
+    const avgDebt = (simPrevLT + targetLT) / 2 + targetST;
+    const rateWave =
+      targetLoanRate > 0
+        ? varyBounded(
+            targetLoanRate,
+            orig.year,
+            14,
+            Math.min(0.008, targetLoanRate * 0.045),
+            Math.max(0.005, targetLoanRate * 0.88),
+            Math.min(0.42, targetLoanRate * 1.12)
+          )
+        : 0;
+    const nextFinanceCost = isFinProtected
+      ? orig.financeCost
+      : avgDebt > 0 && rateWave > 0
+      ? Math.max(0, Math.round(avgDebt * rateWave))
+      : 0;
+
+    // Recalculate NPAT cleanly from EBITDA -> EBIT + InterestIncome - nextFinanceCost - Tax (unless Net Profit is user-protected)
+    let nextNetProfit = orig.netProfit;
+    if (!isNpProtected && nextFinanceCost !== orig.financeCost) {
+      const taxRateFrac = clampVal((orig.taxRate || assumptions.taxRatePct || 25) / 100, 0, 0.6);
+      const oldTax =
+        orig.netProfit >= 0
+          ? Math.round(orig.netProfit / Math.max(0.01, 1 - taxRateFrac) - orig.netProfit)
+          : 0;
+      const oldPBT = r2(orig.netProfit + oldTax);
+      const newPBT = r2(oldPBT - (nextFinanceCost - orig.financeCost));
+      const newTax = newPBT > 0 ? Math.round(newPBT * taxRateFrac) : 0;
+      nextNetProfit = r2(newPBT - newTax);
+    }
+
+    const derived = deriveDependentFinancials(
+      {
+        year: orig.year,
+        isProjected: true,
+        salesRevenue: orig.salesRevenue,
+        closingInventory: orig.closingInventory,
+        financeCost: nextFinanceCost,
+        netProfit: nextNetProfit,
+        repaymentOfBorrowings: ltRepay,
+        fixedAssetsGross: orig.fixedAssetsGross,
+      },
+      prevYear,
+      assumptions,
+      {
+        ...orig,
+        longTermBorrowings: targetLT,
+        shortTermBorrowings: targetST,
+        financeCost: nextFinanceCost,
+        netProfit: nextNetProfit,
+        repaymentOfBorrowings: ltRepay,
+        financingRepaymentBorrowings: -ltRepay,
+        financingProceedsBorrowings: authAdd,
+      },
+      {
+        targetClosingLT: targetLT,
+        targetShortTermBorrowings: targetST,
+        targetFinancingProceeds: authAdd,
+      }
+    );
+
+    // Strictly preserve original operating line items & user-protected fields on `orig`
+    const finalYearObj: YearDataInput = {
+      ...derived,
+      costOfSales: orig.costOfSales,
+      operatingExpenses: orig.operatingExpenses,
+      fixedAssetsAdditions: orig.fixedAssetsAdditions,
+      fixedAssetsDisposals: orig.fixedAssetsDisposals,
+      depreciationRate: orig.depreciationRate,
+      hasCustomLongTermBorrowings: false,
+      longTermBorrowings: targetLT,
+      shortTermBorrowings: targetST,
+      repaymentOfBorrowings: ltRepay,
+      financingRepaymentBorrowings: -ltRepay,
+      financingProceedsBorrowings: authAdd,
+      cashFlowFromFinancing: r2(
+        (derived.financingProceedsShares || 0) + authAdd - ltRepay + (derived.financingDividendsPaid || 0)
+      ),
+    };
+
+    if (
+      Math.abs(finalYearObj.longTermBorrowings - orig.longTermBorrowings) > 0.01 ||
+      Math.abs(finalYearObj.repaymentOfBorrowings - orig.repaymentOfBorrowings) > 0.01 ||
+      Math.abs(finalYearObj.financeCost - orig.financeCost) > 0.01
+    ) {
+      changedYears.push(orig.year);
+    }
+
+    updatedProj.push(finalYearObj);
+    simPrevLT = targetLT;
+    prevYear = finalYearObj;
+  }
+
+  const customProjectedOverridesPatch: Record<number, YearDataInput> = {};
+  for (const y of updatedProj) {
+    customProjectedOverridesPatch[y.year] = y;
+  }
+
+  return {
+    updatedYears: [...histYears, ...updatedProj],
+    customProjectedOverridesPatch,
+    blockedByProtectedKeys,
+    changedYears,
+  };
+}
+
+export async function recommendProjectedLoanRepaymentViaAI(params: {
+  allYearsInputs: YearDataInput[];
+  assumptions: ProjectionAssumptions;
+  companyProfile: CompanyProfile;
+  statementConfig?: StatementConfigItem[];
+  cellOverrides?: StatementCellOverrides;
+  protectedUserInputs?: Record<string, ProtectedUserInputEntry>;
+  signal?: AbortSignal;
+}): Promise<ProjectedLongTermLoanPlan> {
+  const {
+    allYearsInputs,
+    assumptions,
+    companyProfile,
+    statementConfig,
+    cellOverrides,
+    protectedUserInputs,
+    signal,
+  } = params;
+
+  const basePlan = computeGradualProjectedLoanRepaymentPlan({
+    allYearsInputs,
+    assumptions,
+    statementConfig,
+    cellOverrides,
+    protectedUserInputs,
+  });
+
+  if (basePlan.years.length === 0) {
+    return basePlan;
+  }
+
+  const ordered = [...allYearsInputs].sort((a, b) => a.year - b.year);
+  const calcOpts: StatementCalculationOptions = { statementConfig, cellOverrides };
+  const faSched = calculateScheduleOfFixedAssets(ordered, calcOpts);
+  const incStmts = calculateIncomeStatement(ordered, faSched, calcOpts);
+  const cfStmts = calculateCashFlowStatement(ordered, incStmts, faSched, calcOpts);
+  const lastHistIdx = ordered.reduce((acc, y, idx) => (!y.isProjected ? idx : acc), -1);
+  const openingCash =
+    lastHistIdx >= 0
+      ? r2(cfStmts[lastHistIdx]?.closingCashCalculated ?? ordered[lastHistIdx]?.cashAndEquivalentsBS ?? 0)
+      : 0;
+
+  const revenueByYear = new Map<number, number>(ordered.map((y, idx) => [y.year, incStmts[idx]?.revenue ?? y.salesRevenue]));
+  const capIntByYear = new Map<number, number>(ordered.map(y => [y.year, Math.max(0, y.capitalizedInterest ?? 0)]));
+
+  const response = await fetch('/api/projected-loan-repayment/recommend', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal,
+    body: JSON.stringify({
+      openingLongTermLoan: basePlan.capacityAssessment.openingLongTermLoan,
+      applicableInterestRatePct: assumptions.loanInterestRatePct ?? 15.5,
+      openingCash,
+      companyProfile: {
+        companyName: companyProfile.companyName,
+        financialYearEnd: companyProfile.financialYearEnd,
+        reportingCurrency: companyProfile.reportingCurrency,
+        reportingUnit: companyProfile.reportingUnit,
+      },
+      assumptions: {
+        taxRatePct: assumptions.taxRatePct,
+        loanInterestRatePct: assumptions.loanInterestRatePct,
+        revenueGrowthRate: assumptions.revenueGrowthRate,
+        dividendPayoutRatio: assumptions.dividendPayoutRatio,
+      },
+      projectedYears: basePlan.years.map(y => ({
+        year: y.year,
+        projectedRevenue: revenueByYear.get(y.year) ?? 0,
+        projectedEbitda: y.projectedEbitda,
+        preFinancingOcf: y.preFinancingOperatingCashFlow,
+        projectedCapex: y.projectedCapex,
+        projectedDividends: y.projectedDividends,
+        authorizedAdditions: y.authorizedAdditionalBorrowings,
+        capitalizedInterest: capIntByYear.get(y.year) ?? 0,
+        shortTermBorrowings: y.shortTermBorrowings,
+        isScheduleLocked: y.isScheduleLocked,
+        isUserProtected: y.isUserProtected,
+        lockedClosingLt: y.isScheduleLocked || y.isUserProtected ? y.closingLongTermLoan : undefined,
+        currentLtRepayment: y.scheduledOrPlannedLtRepayment,
+      })),
+    }),
+  });
+
+  const data = (await response.json().catch(() => ({}))) as {
+    error?: string;
+    modelUsed?: string;
+    fallbackUsed?: boolean;
+    methodologySummary?: string;
+    years?: Array<{
+      year?: number;
+      recommendedLtRepayment?: number;
+      rationale?: string;
+    }>;
+  };
+
+  if (!response.ok || !Array.isArray(data.years)) {
+    throw new Error(
+      typeof data.error === 'string'
+        ? data.error
+        : `AI loan repayment schedule recommendation failed (HTTP ${response.status}).`
+    );
+  }
+
+  const customRepaymentsByYear: Record<number, number> = {};
+  const customRationalesByYear: Record<number, string> = {};
+  for (const row of data.years) {
+    if (typeof row?.year === 'number' && Number.isFinite(row.recommendedLtRepayment)) {
+      customRepaymentsByYear[row.year] = Math.max(0, r2(row.recommendedLtRepayment!));
+      if (typeof row.rationale === 'string' && row.rationale.trim()) {
+        customRationalesByYear[row.year] = row.rationale.trim();
+      }
+    }
+  }
+
+  return computeGradualProjectedLoanRepaymentPlan({
+    allYearsInputs,
+    assumptions,
+    statementConfig,
+    cellOverrides,
+    protectedUserInputs,
+    customRepaymentsByYear,
+    customRationalesByYear,
+    mode: 'ai_recommended',
+    modelUsed: data.modelUsed,
+    fallbackUsed: data.fallbackUsed,
+    methodologySummary: data.methodologySummary,
+  });
+}
 

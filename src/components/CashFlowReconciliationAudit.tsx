@@ -24,10 +24,12 @@ import {
   ParsedRepaymentSchedule,
   CharteredAuditReport,
   LoanIntegrationReport,
+  ProjectedLongTermLoanPlan,
   ProtectedUserInputEntry,
   ReconciliationChangeEvent,
 } from '../types/financial';
 import { AIReconciliationPanel } from './AIReconciliationPanel';
+import { ProjectedLoanSettlementCard } from './ProjectedLoanSettlementCard';
 
 function fmtAuditNum(val: number): string {
   if (Math.abs(val) < 0.005) return '0';
@@ -74,6 +76,16 @@ interface CashFlowReconciliationAuditProps {
   onDismissAIReconciliation?: () => void;
   hasAIReconciliationSnapshot?: boolean;
   onUndoAIReconciliation?: () => void;
+  projectedLoanPlan?: ProjectedLongTermLoanPlan;
+  aiProjLoanPreview?: ProjectedLongTermLoanPlan | null;
+  isRecommendingProjLoanAI?: boolean;
+  aiProjLoanError?: string | null;
+  hasProjLoanUndoSnapshot?: boolean;
+  onApplyGradualLoanAmortization?: () => void;
+  onRecommendProjectedLoanWithAI?: () => void;
+  onApplyAIProjectedLoanRecommendation?: () => void;
+  onDismissAIProjLoanPreview?: () => void;
+  onUndoProjLoanAmortization?: () => void;
 }
 
 type AuditViewFilter = 'all' | 'auto' | 'manual' | 'passed';
@@ -113,6 +125,16 @@ export const CashFlowReconciliationAudit: React.FC<CashFlowReconciliationAuditPr
   onDismissAIReconciliation,
   hasAIReconciliationSnapshot = false,
   onUndoAIReconciliation,
+  projectedLoanPlan,
+  aiProjLoanPreview = null,
+  isRecommendingProjLoanAI = false,
+  aiProjLoanError = null,
+  hasProjLoanUndoSnapshot = false,
+  onApplyGradualLoanAmortization,
+  onRecommendProjectedLoanWithAI,
+  onApplyAIProjectedLoanRecommendation,
+  onDismissAIProjLoanPreview,
+  onUndoProjLoanAmortization,
 }) => {
   const reconciledCount = cashFlowYears.filter(cf => cf.reconciliationDifference === 0).length;
   const balancedBSCount = balanceSheetYears.filter(bs => Math.abs(bs.balanceCheck) <= 1).length;
@@ -198,6 +220,23 @@ export const CashFlowReconciliationAudit: React.FC<CashFlowReconciliationAuditPr
           onDismissAIResult={onDismissAIReconciliation || (() => {})}
           hasUndoSnapshot={hasAIReconciliationSnapshot}
           onUndoLastReconciliation={onUndoAIReconciliation || (() => {})}
+        />
+      )}
+
+      {/* Projected Long-Term Loan Gradual Amortization & Terminal NIL Settlement Card */}
+      {projectedLoanPlan && onApplyGradualLoanAmortization && onRecommendProjectedLoanWithAI && (
+        <ProjectedLoanSettlementCard
+          plan={projectedLoanPlan}
+          companyProfile={companyProfile}
+          aiPlanPreview={aiProjLoanPreview}
+          isRecommendingAI={isRecommendingProjLoanAI}
+          aiError={aiProjLoanError}
+          hasUndoSnapshot={hasProjLoanUndoSnapshot}
+          onApplyGradualAmortization={onApplyGradualLoanAmortization}
+          onRecommendWithAI={onRecommendProjectedLoanWithAI}
+          onApplyAIRecommendation={onApplyAIProjectedLoanRecommendation}
+          onDismissAIPreview={onDismissAIProjLoanPreview}
+          onUndo={onUndoProjLoanAmortization}
         />
       )}
 

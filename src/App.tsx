@@ -52,6 +52,9 @@ import {
   computeComprehensiveLoanIntegration,
   buildAILoanAdjustmentRequestPayload,
   applyAIBasedLoanAdjustmentToModel,
+  computeGradualProjectedLoanRepaymentPlan,
+  applyProjectedLoanAmortizationToYears,
+  recommendProjectedLoanRepaymentViaAI,
 } from './services/financialEngine';
 import {
   runComprehensiveCharteredAudit,
@@ -126,6 +129,7 @@ import {
   AILoanAdjustmentResult,
   UploadedExcelParsedWorkbook,
   ExcelUploadSnapshot,
+  ProjectedLongTermLoanPlan,
 } from './types/financial';
 
 export default function App() {
@@ -228,6 +232,21 @@ export default function App() {
   const [isAIReconciling, setIsAIReconciling] = useState<boolean>(false);
   const [aiReconciliationError, setAiReconciliationError] = useState<string | null>(null);
   const [aiReconciliationSnapshot, setAiReconciliationSnapshot] = useState<AIReconciliationUndoSnapshot | null>(null);
+
+  // Projected Long-Term Loan Gradual Amortization & AI Schedule Recommendation State
+  const [aiProjLoanPreview, setAiProjLoanPreview] = useState<ProjectedLongTermLoanPlan | null>(null);
+  const [isRecommendingProjLoanAI, setIsRecommendingProjLoanAI] = useState<boolean>(false);
+  const [aiProjLoanError, setAiProjLoanError] = useState<string | null>(null);
+  const [projLoanUndoSnapshot, setProjLoanUndoSnapshot] = useState<{
+    customProjectedOverrides: Record<number, YearDataInput>;
+    cellOverrides: StatementCellOverrides;
+  } | null>(null);
+  const [appliedAILoanPlanInfo, setAppliedAILoanPlanInfo] = useState<{
+    modelUsed?: string;
+    fallbackUsed?: boolean;
+    methodologySummary?: string;
+    rationalesByYear: Record<number, string>;
+  } | null>(null);
 
   // Derived: Active Historical Years based on user's flexible individual year selection
   const activeHistoricalInputs = useMemo(() => {
@@ -514,6 +533,33 @@ export default function App() {
     statementConfig,
     cellOverrides,
     protectedUserInputs,
+  ]);
+
+  // Real-time Projected Long-Term Loan Gradual Amortization & Cash-Flow Capacity Plan
+  const projectedLoanPlan = useMemo(() => {
+    return computeGradualProjectedLoanRepaymentPlan({
+      allYearsInputs,
+      assumptions,
+      statementConfig,
+      cellOverrides,
+      protectedUserInputs,
+      ...(appliedAILoanPlanInfo
+        ? {
+            customRationalesByYear: appliedAILoanPlanInfo.rationalesByYear,
+            mode: 'ai_recommended' as const,
+            modelUsed: appliedAILoanPlanInfo.modelUsed,
+            fallbackUsed: appliedAILoanPlanInfo.fallbackUsed,
+            methodologySummary: appliedAILoanPlanInfo.methodologySummary,
+          }
+        : {}),
+    });
+  }, [
+    allYearsInputs,
+    assumptions,
+    statementConfig,
+    cellOverrides,
+    protectedUserInputs,
+    appliedAILoanPlanInfo,
   ]);
 
   // Synchronize parsed schedule year-wise aggregation when FY end or model years change
@@ -950,29 +996,49 @@ export default function App() {
       return;
     }
 
-    // If loanInterestRatePct changed, dynamically re-price any non-schedule-locked projected overrides
-    if (rateChanged && Object.keys(customProjectedOverrides).length > 0) {
-      setCustomProjectedOverrides(prev => {
-        const next = { ...prev };
-        const sortedProjKeys = Object.keys(next).map(Number).sort((a, b) => a - b);
-        let prevRef: YearDataInput | null = baseYearInput;
-        for (const yr of sortedProjKeys) {
-          const item = next[yr];
-          if (item && !item.isScheduleLocked) {
-            const recalc = recalculateYearOnLoanOrRateChange(item, prevRef, nextAssumptions, {
-              loanRateOverridePct: nextAssumptions.loanInterestRatePct ?? 15.5,
-              recalculateFinanceCostFromDebt: true,
-            });
-            next[yr] = recalc;
-            prevRef = recalc;
-          } else if (item) {
-            prevRef = item;
-          }
+    // Helper to keep any existing unprotected non-Excel customProjectedOverrides gradually amortized to 0.00 in final year
+    const reSyncedOverrides = (() => {
+      if (isScheduleImplemented || Object.keys(customProjectedOverrides).length === 0) {
+        return null;
+      }
+      const nextHistOrdered = (nextAssumptions.selectedHistoricalYears || histYears)
+        .slice()
+        .sort((a, b) => a - b)
+        .map(yr => historicalYearsStore[yr])
+        .filter(Boolean);
+      const baseHistForProj = nextHistOrdered[nextHistOrdered.length - 1] || baseYearInput;
+      const freshProjList = generateProjectedYears(baseHistForProj, nextAssumptions);
+      const workingProj = freshProjList.map(py => {
+        const ov = customProjectedOverrides[py.year];
+        if (!ov) return py;
+        if (rateChanged && !ov.isScheduleLocked && !ov.isUploadedExcelData) {
+          const prevRefIdx = freshProjList.findIndex(f => f.year === py.year);
+          const prevRef = prevRefIdx > 0 ? customProjectedOverrides[freshProjList[prevRefIdx - 1].year] || freshProjList[prevRefIdx - 1] : baseHistForProj;
+          return recalculateYearOnLoanOrRateChange(ov, prevRef, nextAssumptions, {
+            loanRateOverridePct: nextAssumptions.loanInterestRatePct ?? 15.5,
+            recalculateFinanceCostFromDebt: true,
+          });
         }
-        return next;
+        return ov;
       });
-    }
+      const amortized = applyProjectedLoanAmortizationToYears({
+        allYearsInputs: [...nextHistOrdered, ...workingProj],
+        assumptions: nextAssumptions,
+        protectedUserInputs,
+      });
+      const nextMap: Record<number, YearDataInput> = { ...customProjectedOverrides };
+      for (const u of amortized.updatedYears) {
+        if (u.isProjected && nextMap[u.year] && !nextMap[u.year].isUploadedExcelData && !nextMap[u.year].isScheduleLocked) {
+          nextMap[u.year] = u;
+        }
+      }
+      return nextMap;
+    })();
 
+    if (reSyncedOverrides) {
+      setCustomProjectedOverrides(reSyncedOverrides);
+    }
+    setAiProjLoanPreview(null);
     setAssumptions(nextAssumptions);
   };
 
@@ -1261,6 +1327,37 @@ export default function App() {
     return true;
   };
 
+  // Synchronizes non-schedule-locked, non-Excel customProjectedOverrides whenever selected projected/historical years change
+  const resyncCustomProjLoanHorizon = useCallback(
+    (nextHistStore: Record<number, YearDataInput>, nextAssumptions: ProjectionAssumptions) => {
+      if (Object.keys(customProjectedOverrides).length === 0) return;
+      const histOrdered = (nextAssumptions.selectedHistoricalYears || [])
+        .slice()
+        .sort((a, b) => a - b)
+        .map(yr => nextHistStore[yr])
+        .filter(Boolean);
+      const baseHist = histOrdered[histOrdered.length - 1] || baseYearInput;
+      const freshProj = generateProjectedYears(baseHist, nextAssumptions);
+      const workingProj = freshProj.map(py => customProjectedOverrides[py.year] || py);
+      const amortized = applyProjectedLoanAmortizationToYears({
+        allYearsInputs: [...histOrdered, ...workingProj],
+        assumptions: nextAssumptions,
+        protectedUserInputs,
+      });
+      setCustomProjectedOverrides(prev => {
+        const next = { ...prev };
+        for (const u of amortized.updatedYears) {
+          if (u.isProjected && next[u.year] && !next[u.year].isUploadedExcelData && !next[u.year].isScheduleLocked) {
+            next[u.year] = u;
+          }
+        }
+        return next;
+      });
+      setAiProjLoanPreview(null);
+    },
+    [customProjectedOverrides, baseYearInput, protectedUserInputs]
+  );
+
   const handleToggleHistoricalYear = (year: number) => {
     const current = activeHistoricalInputs.map(y => y.year);
     if (current.includes(year)) {
@@ -1272,6 +1369,7 @@ export default function App() {
         selectedHistoricalYears: nextHist,
       };
       if (!syncImplementedScheduleForSelectedYears(historicalYearsStore, nextAssumptions)) {
+        resyncCustomProjLoanHorizon(historicalYearsStore, nextAssumptions);
         setAssumptions(nextAssumptions);
       }
       return;
@@ -1296,6 +1394,7 @@ export default function App() {
 
     if (!syncImplementedScheduleForSelectedYears(updatedHistStore, nextAssumptions)) {
       setHistoricalYearsStore(updatedHistStore);
+      resyncCustomProjLoanHorizon(updatedHistStore, nextAssumptions);
       setAssumptions(nextAssumptions);
     }
   };
@@ -1316,6 +1415,7 @@ export default function App() {
       projectedYearsCount: nextProj.length,
     };
     if (!syncImplementedScheduleForSelectedYears(historicalYearsStore, nextAssumptions)) {
+      resyncCustomProjLoanHorizon(historicalYearsStore, nextAssumptions);
       setAssumptions(nextAssumptions);
     }
   };
@@ -1351,6 +1451,7 @@ export default function App() {
 
     if (!syncImplementedScheduleForSelectedYears(updatedHistStore, nextAssumptions)) {
       setHistoricalYearsStore(updatedHistStore);
+      resyncCustomProjLoanHorizon(updatedHistStore, nextAssumptions);
       setAssumptions(nextAssumptions);
     }
   };
@@ -1366,6 +1467,7 @@ export default function App() {
       projectedYearsCount: uniqueSorted.length,
     };
     if (!syncImplementedScheduleForSelectedYears(historicalYearsStore, nextAssumptions)) {
+      resyncCustomProjLoanHorizon(historicalYearsStore, nextAssumptions);
       setAssumptions(nextAssumptions);
     }
   };
@@ -1730,34 +1832,21 @@ export default function App() {
         ...prev,
         [year]: { ...recomputedYear, isProjected: false },
       }));
-      // Cascade updated historical debt baseline into non-schedule-locked projected overrides if any exist
+      // Cascade updated historical debt baseline across projected overrides via gradual amortization to 0.00 in final year
       if (isLoanBalanceEdit && Object.keys(customProjectedOverrides).length > 0) {
         setCustomProjectedOverrides(prev => {
+          const updatedAllForAmort = allYearsInputs.map(y =>
+            y.year === year ? { ...recomputedYear, isProjected: false } : prev[y.year] || y
+          );
+          const amortized = applyProjectedLoanAmortizationToYears({
+            allYearsInputs: updatedAllForAmort,
+            assumptions,
+            protectedUserInputs: nextProtected,
+          });
           const next = { ...prev };
-          const sortedProj = Object.keys(next).map(Number).sort((a, b) => a - b);
-          let cascadePrev = recomputedYear;
-          for (const py of sortedProj) {
-            const ov = next[py];
-            if (ov && !ov.isScheduleLocked) {
-              const cascaded = deriveDependentFinancials(
-                {
-                  year: ov.year,
-                  isProjected: true,
-                  salesRevenue: ov.salesRevenue,
-                  closingInventory: ov.closingInventory,
-                  financeCost: ov.financeCost,
-                  netProfit: ov.netProfit,
-                  repaymentOfBorrowings: ov.repaymentOfBorrowings,
-                  fixedAssetsGross: ov.fixedAssetsGross,
-                },
-                cascadePrev,
-                assumptions,
-                ov
-              );
-              next[py] = cascaded;
-              cascadePrev = cascaded;
-            } else if (ov) {
-              cascadePrev = ov;
+          for (const u of amortized.updatedYears) {
+            if (u.isProjected && next[u.year] && !next[u.year].isScheduleLocked && !next[u.year].isUploadedExcelData) {
+              next[u.year] = u;
             }
           }
           return next;
@@ -2719,8 +2808,142 @@ export default function App() {
       return;
     }
     setCustomProjectedOverrides({});
+    setAiProjLoanPreview(null);
+    setAppliedAILoanPlanInfo(null);
     setInputMode('automatic');
   };
+
+  // Handlers: Projected Long-Term Loan Gradual Amortization, AI Recommendation & Undo
+  const handleApplyGradualLoanAmortization = useCallback(
+    (
+      customRepaymentsByYear?: Record<number, number>,
+      aiMeta?: {
+        modelUsed?: string;
+        fallbackUsed?: boolean;
+        methodologySummary?: string;
+        rationalesByYear: Record<number, string>;
+      }
+    ) => {
+      const clone = <T,>(v: T): T =>
+        typeof structuredClone === 'function' ? structuredClone(v) : JSON.parse(JSON.stringify(v));
+      setProjLoanUndoSnapshot({
+        customProjectedOverrides: clone(customProjectedOverrides),
+        cellOverrides: clone(cellOverrides),
+      });
+
+      const applied = applyProjectedLoanAmortizationToYears({
+        allYearsInputs,
+        assumptions,
+        protectedUserInputs,
+        customRepaymentsByYear,
+      });
+
+      setCustomProjectedOverrides(prev => {
+        const next = { ...prev };
+        for (const [yrStr, yrObj] of Object.entries(applied.customProjectedOverridesPatch)) {
+          const yr = Number(yrStr);
+          if (applied.changedYears.includes(yr) || next[yr]) {
+            next[yr] = yrObj;
+          }
+        }
+        return next;
+      });
+
+      if (applied.changedYears.length > 0) {
+        const changedSet = new Set(applied.changedYears);
+        const loanCellKeys = [
+          'bs_longTermBorrowings',
+          'cf_repaymentOfBorrowings',
+          'cf_financingRepaymentBorrowings',
+          'income_financeCost',
+          'cf_adjFinanceCost',
+          'cf_financeCostPaid',
+        ];
+        setCellOverrides(prev => {
+          let didChange = false;
+          const next: StatementCellOverrides = {};
+          for (const [k, yrMap] of Object.entries(prev)) {
+            if (!loanCellKeys.includes(k)) {
+              next[k] = yrMap;
+              continue;
+            }
+            const copy = { ...yrMap };
+            for (const yr of changedSet) {
+              if (copy[yr] !== undefined) {
+                delete copy[yr];
+                didChange = true;
+              }
+            }
+            if (Object.keys(copy).length > 0) next[k] = copy;
+          }
+          return didChange ? next : prev;
+        });
+      }
+
+      if (aiMeta) {
+        setAppliedAILoanPlanInfo(aiMeta);
+        setAiProjLoanPreview(null);
+      } else {
+        setAppliedAILoanPlanInfo(null);
+      }
+    },
+    [allYearsInputs, assumptions, protectedUserInputs, customProjectedOverrides, cellOverrides]
+  );
+
+  const handleRecommendProjectedLoanWithAI = useCallback(async () => {
+    setIsRecommendingProjLoanAI(true);
+    setAiProjLoanError(null);
+    try {
+      const plan = await recommendProjectedLoanRepaymentViaAI({
+        allYearsInputs,
+        assumptions,
+        companyProfile,
+        statementConfig,
+        cellOverrides,
+        protectedUserInputs,
+      });
+      setAiProjLoanPreview(plan);
+    } catch (err) {
+      setAiProjLoanError(
+        err instanceof Error
+          ? err.message
+          : 'AI projected loan repayment schedule recommendation failed.'
+      );
+    } finally {
+      setIsRecommendingProjLoanAI(false);
+    }
+  }, [
+    allYearsInputs,
+    assumptions,
+    companyProfile,
+    statementConfig,
+    cellOverrides,
+    protectedUserInputs,
+  ]);
+
+  const handleApplyAIProjectedLoanRecommendation = useCallback(() => {
+    if (!aiProjLoanPreview) return;
+    const customRepaymentsByYear: Record<number, number> = {};
+    const rationalesByYear: Record<number, string> = {};
+    for (const row of aiProjLoanPreview.years) {
+      customRepaymentsByYear[row.year] = row.scheduledOrPlannedLtRepayment;
+      if (row.rationale) rationalesByYear[row.year] = row.rationale;
+    }
+    handleApplyGradualLoanAmortization(customRepaymentsByYear, {
+      modelUsed: aiProjLoanPreview.modelUsed,
+      fallbackUsed: aiProjLoanPreview.fallbackUsed,
+      methodologySummary: aiProjLoanPreview.methodologySummary,
+      rationalesByYear,
+    });
+  }, [aiProjLoanPreview, handleApplyGradualLoanAmortization]);
+
+  const handleUndoProjLoanAmortization = useCallback(() => {
+    if (!projLoanUndoSnapshot) return;
+    setCustomProjectedOverrides(projLoanUndoSnapshot.customProjectedOverrides);
+    setCellOverrides(projLoanUndoSnapshot.cellOverrides);
+    setProjLoanUndoSnapshot(null);
+    setAppliedAILoanPlanInfo(null);
+  }, [projLoanUndoSnapshot]);
 
   // Handler: Direct inline editing of ANY statement cell value (with Protected Input Tracking & Interconnected Cascade)
   const handleUpdateStatementValue = (statement: string, field: string, year: number, val: number) => {
@@ -3283,6 +3506,11 @@ export default function App() {
     setIsAIReconciling(false);
     setAiReconciliationError(null);
     setAiReconciliationSnapshot(null);
+    setAiProjLoanPreview(null);
+    setIsRecommendingProjLoanAI(false);
+    setAiProjLoanError(null);
+    setProjLoanUndoSnapshot(null);
+    setAppliedAILoanPlanInfo(null);
     const savedCfg = loadDefaultStatementConfig();
     setStatementConfig(savedCfg.items);
     setHasSavedDefaultConfig(savedCfg.hasSavedDefault);
@@ -3546,6 +3774,19 @@ export default function App() {
               onDismissAIReconciliation={() => setAiReconciliationResult(null)}
               hasAIReconciliationSnapshot={Boolean(aiReconciliationSnapshot)}
               onUndoAIReconciliation={handleUndoAIReconciliation}
+              projectedLoanPlan={projectedLoanPlan}
+              aiProjLoanPreview={aiProjLoanPreview}
+              isRecommendingProjLoanAI={isRecommendingProjLoanAI}
+              aiProjLoanError={aiProjLoanError}
+              hasProjLoanUndoSnapshot={Boolean(projLoanUndoSnapshot)}
+              onApplyGradualLoanAmortization={() => handleApplyGradualLoanAmortization()}
+              onRecommendProjectedLoanWithAI={handleRecommendProjectedLoanWithAI}
+              onApplyAIProjectedLoanRecommendation={handleApplyAIProjectedLoanRecommendation}
+              onDismissAIProjLoanPreview={() => {
+                setAiProjLoanPreview(null);
+                setAiProjLoanError(null);
+              }}
+              onUndoProjLoanAmortization={handleUndoProjLoanAmortization}
             />
           )}
 
@@ -3631,6 +3872,19 @@ export default function App() {
               onDismissAIReconciliation={() => setAiReconciliationResult(null)}
               hasAIReconciliationSnapshot={Boolean(aiReconciliationSnapshot)}
               onUndoAIReconciliation={handleUndoAIReconciliation}
+              projectedLoanPlan={projectedLoanPlan}
+              aiProjLoanPreview={aiProjLoanPreview}
+              isRecommendingProjLoanAI={isRecommendingProjLoanAI}
+              aiProjLoanError={aiProjLoanError}
+              hasProjLoanUndoSnapshot={Boolean(projLoanUndoSnapshot)}
+              onApplyGradualLoanAmortization={() => handleApplyGradualLoanAmortization()}
+              onRecommendProjectedLoanWithAI={handleRecommendProjectedLoanWithAI}
+              onApplyAIProjectedLoanRecommendation={handleApplyAIProjectedLoanRecommendation}
+              onDismissAIProjLoanPreview={() => {
+                setAiProjLoanPreview(null);
+                setAiProjLoanError(null);
+              }}
+              onUndoProjLoanAmortization={handleUndoProjLoanAmortization}
             />
           )}
 
@@ -3660,6 +3914,20 @@ export default function App() {
               onSetHistoricalYears={handleSetHistoricalYears}
               onSetProjectedYears={handleSetProjectedYears}
               financialYearEnd={companyProfile.financialYearEnd}
+              companyProfile={companyProfile}
+              projectedLoanPlan={projectedLoanPlan}
+              aiProjLoanPreview={aiProjLoanPreview}
+              isRecommendingProjLoanAI={isRecommendingProjLoanAI}
+              aiProjLoanError={aiProjLoanError}
+              hasProjLoanUndoSnapshot={Boolean(projLoanUndoSnapshot)}
+              onApplyGradualLoanAmortization={() => handleApplyGradualLoanAmortization()}
+              onRecommendProjectedLoanWithAI={handleRecommendProjectedLoanWithAI}
+              onApplyAIProjectedLoanRecommendation={handleApplyAIProjectedLoanRecommendation}
+              onDismissAIProjLoanPreview={() => {
+                setAiProjLoanPreview(null);
+                setAiProjLoanError(null);
+              }}
+              onUndoProjLoanAmortization={handleUndoProjLoanAmortization}
             />
           )}
 
@@ -3699,6 +3967,19 @@ export default function App() {
               onDismissAIReconciliation={() => setAiReconciliationResult(null)}
               hasAIReconciliationSnapshot={Boolean(aiReconciliationSnapshot)}
               onUndoAIReconciliation={handleUndoAIReconciliation}
+              projectedLoanPlan={projectedLoanPlan}
+              aiProjLoanPreview={aiProjLoanPreview}
+              isRecommendingProjLoanAI={isRecommendingProjLoanAI}
+              aiProjLoanError={aiProjLoanError}
+              hasProjLoanUndoSnapshot={Boolean(projLoanUndoSnapshot)}
+              onApplyGradualLoanAmortization={() => handleApplyGradualLoanAmortization()}
+              onRecommendProjectedLoanWithAI={handleRecommendProjectedLoanWithAI}
+              onApplyAIProjectedLoanRecommendation={handleApplyAIProjectedLoanRecommendation}
+              onDismissAIProjLoanPreview={() => {
+                setAiProjLoanPreview(null);
+                setAiProjLoanError(null);
+              }}
+              onUndoProjLoanAmortization={handleUndoProjLoanAmortization}
             />
           )}
         </main>

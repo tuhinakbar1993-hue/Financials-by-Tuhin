@@ -1241,7 +1241,8 @@ export type DetectedDiscrepancyCategory =
   | 'FIXED_ASSETS_SYNC'
   | 'INCOME_ARITHMETIC'
   | 'INTER_PERIOD_CONSISTENCY'
-  | 'PAIRED_OMISSION_OR_CONFLICT';
+  | 'PAIRED_OMISSION_OR_CONFLICT'
+  | 'LOAN_AMORTIZATION';
 
 export interface DetectedModelDiscrepancy {
   id: string;
@@ -1319,4 +1320,61 @@ export interface AIReconciliationUndoSnapshot {
   protectedUserInputs: Record<string, ProtectedUserInputEntry>;
 }
 
+// ---------------- PROJECTED LONG-TERM LOAN GRADUAL AMORTIZATION & SETTLEMENT TYPES ---------------- //
 
+export interface ProjectedLoanYearPlan {
+  year: number;
+  openingLongTermLoan: number;
+  authorizedAdditionalBorrowings: number;
+  scheduledOrPlannedLtRepayment: number;
+  closingLongTermLoan: number;
+  shortTermBorrowings: number;
+  estimatedFinanceCost: number;
+  projectedEbitda: number;
+  preFinancingOperatingCashFlow: number;
+  projectedCapex: number;
+  projectedDividends: number;
+  netCashAfterDebtService: number;
+  projectedClosingCash: number;
+  ebitdaDscr: number;
+  cashDscr: number;
+  repaymentCapacitySharePct: number;
+  capacityStatus: 'STRONG' | 'ADEQUATE' | 'TIGHT' | 'DEFICIT';
+  isScheduleLocked: boolean;
+  isUserProtected: boolean;
+  rationale?: string;
+}
+
+export interface LoanRepaymentCapacityAssessment {
+  openingLongTermLoan: number;
+  totalAuthorizedAdditions: number;
+  totalPrincipalToSettle: number;
+  finalProjectedYear: number;
+  finalClosingLongTermLoan: number;
+  isFinalYearNil: boolean;
+  isGraduallyDecreasing: boolean;
+  projectedYearsCount: number;
+  cumulativePreFinanceOcf: number;
+  cumulativeCapexAndDividends: number;
+  cumulativeEstimatedInterest: number;
+  cumulativeNetCapacityForPrincipal: number;
+  capacitySurplusOrShortfall: number;
+  hasCapacityShortfall: boolean;
+  shortfallYears: number[];
+  minEbitdaDscr: number;
+  minCashDscr: number;
+  minProjectedClosingCash: number;
+  recommendedMinHorizonYears: number;
+  warnings: string[];
+  userActionGuidance: string[];
+}
+
+export interface ProjectedLongTermLoanPlan {
+  generatedAt: string;
+  mode: 'capacity_weighted' | 'ai_recommended' | 'schedule_locked';
+  modelUsed?: string;
+  fallbackUsed?: boolean;
+  methodologySummary: string;
+  capacityAssessment: LoanRepaymentCapacityAssessment;
+  years: ProjectedLoanYearPlan[];
+}

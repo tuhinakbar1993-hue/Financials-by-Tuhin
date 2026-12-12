@@ -935,7 +935,95 @@ export function detectAllModelDiscrepancies(
         recommendedGuidance: 'Set CF Depreciation Add-Back to 0 when P&L Depreciation is omitted, or restore P&L Depreciation.',
       });
     }
+
+    // 8. Projected Long-Term Loan Gradual Reduction & Cash Solvency Check
+    if (yrInput.isProjected && idx > 0 && vis('bs_longTermBorrowings')) {
+      const prevBs = balanceSheets[idx - 1];
+      const authAdd = Math.max(0, yrInput.authorizedAdditionalBorrowings ?? 0);
+      if (prevBs && bs.longTermBorrowings > prevBs.longTermBorrowings + authAdd + 0.05 && !yrInput.isScheduleLocked) {
+        discrepancies.push({
+          id: `proj_loan_non_decreasing_${yr}`,
+          year: yr,
+          severity: 'warning',
+          category: 'LOAN_AMORTIZATION',
+          title: `FY ${yr}: Long-Term Loan Increases Without Authorized Facility`,
+          description: `Projected Long-Term Loan rises from ${prevBs.longTermBorrowings.toLocaleString()} to ${bs.longTermBorrowings.toLocaleString()} without authorized additional borrowing.`,
+          originatingItem: 'Projected Long-Term Loan',
+          affectedStatements: ['Balance Sheet', 'Cash Flow Statement', 'Financial Ratios'],
+          currentValue: bs.longTermBorrowings,
+          expectedValue: Math.max(0, r2(prevBs.longTermBorrowings - (yrInput.repaymentOfBorrowings || 0))),
+          variance: r2(bs.longTermBorrowings - prevBs.longTermBorrowings),
+          requiresProtectedInputPermission: isTargetKeyProtected(
+            buildProtectedDriverKey(yr, 'longTermBorrowings'),
+            protectedUserInputs,
+            yrInput
+          ),
+          conflictingProtectedKeys: collectProtectedKeysForYear(yr, [
+            `driver:${yr}:longTermBorrowings`,
+            `cell:bs_longTermBorrowings:${yr}`,
+          ]),
+          recommendedGuidance:
+            'Apply Gradual Long-Term Loan Amortization so Long-Term Loan decreases progressively toward 0.00 in the final projected year.',
+        });
+      }
+
+      if (cf.closingCashCalculated < -0.05 && (yrInput.repaymentOfBorrowings || 0) > 0) {
+        discrepancies.push({
+          id: `proj_loan_cash_deficit_${yr}`,
+          year: yr,
+          severity: 'critical',
+          category: 'LOAN_AMORTIZATION',
+          title: `FY ${yr}: Negative Closing Cash (${cf.closingCashCalculated.toLocaleString()}) Under Loan Repayment`,
+          description: `Available operating cash flow after CapEx and taxes cannot sustain ${yrInput.repaymentOfBorrowings.toLocaleString()} of debt repayment plus dividends without turning Closing Cash negative.`,
+          originatingItem: 'Loan Repayment Capacity vs Cash Generation',
+          affectedStatements: ['Cash Flow Statement', 'Balance Sheet', 'Debt Service Ratios'],
+          currentValue: cf.closingCashCalculated,
+          expectedValue: 0,
+          variance: cf.closingCashCalculated,
+          requiresProtectedInputPermission: false,
+          conflictingProtectedKeys: [],
+          recommendedGuidance:
+            'Do NOT fabricate artificial cash flows. Extend the projection horizon, reduce Dividend Payout Ratio / CapEx, or adjust growth/margin assumptions.',
+        });
+      }
+    }
   });
+
+  // Final Projected Year Long-Term Loan MUST settle to 0.00 (NIL)
+  const projIndices = allYearsInputs
+    .map((y, idx) => ({ y, idx }))
+    .filter(x => x.y.isProjected);
+  if (projIndices.length > 0 && vis('bs_longTermBorrowings')) {
+    const lastProj = projIndices[projIndices.length - 1];
+    const finalYr = lastProj.y.year;
+    const finalBs = balanceSheets[lastProj.idx];
+    const finalLt = finalBs?.longTermBorrowings ?? 0;
+    if (Math.abs(finalLt) > 0.05) {
+      const protectedKeys = collectProtectedKeysForYear(finalYr, [
+        `driver:${finalYr}:longTermBorrowings`,
+        `cell:bs_longTermBorrowings:${finalYr}`,
+        `driver:${finalYr}:repaymentOfBorrowings`,
+        `cell:cf_repaymentOfBorrowings:${finalYr}`,
+      ]);
+      discrepancies.push({
+        id: `proj_loan_final_not_nil_${finalYr}`,
+        year: finalYr,
+        severity: 'critical',
+        category: 'LOAN_AMORTIZATION',
+        title: `FY ${finalYr}: Final Projected Year Long-Term Loan Is ${finalLt.toLocaleString()} (Must Be 0.00 NIL)`,
+        description: `Long-Term Loan in the final selected projected year (FY ${finalYr}) must gradually amortize down to 0.00 (NIL) on the Statement of Financial Position.`,
+        originatingItem: 'Long-Term Loan Terminal Settlement',
+        affectedStatements: ['Balance Sheet', 'Cash Flow Statement', 'Income Statement', 'Financial Ratios', 'Note 7.00'],
+        currentValue: finalLt,
+        expectedValue: 0,
+        variance: finalLt,
+        requiresProtectedInputPermission: protectedKeys.length > 0,
+        conflictingProtectedKeys: protectedKeys,
+        recommendedGuidance:
+          'Use "Apply Gradual Amortization (Final Year = 0.00)" or run AI Recommendation to schedule realistic annual principal repayments across the selected projection horizon.',
+      });
+    }
+  }
 
   return discrepancies;
 }
@@ -1034,15 +1122,27 @@ export function applyApprovedReconciliationProposals(
       const fieldName = prop.field as keyof YearDataInput;
       const updatedYear: YearDataInput = {
         ...baseYearObj,
-        [fieldName]: finalVal,
+        [fieldName]: fieldName === 'repaymentOfBorrowings' ? Math.abs(finalVal) : finalVal,
+        ...(fieldName === 'repaymentOfBorrowings' ? { financingRepaymentBorrowings: -Math.abs(finalVal) } : {}),
       };
-      if (fieldName === 'longTermBorrowings' || fieldName === 'shortTermBorrowings') {
+      if (fieldName === 'longTermBorrowings' || fieldName === 'shortTermBorrowings' || fieldName === 'repaymentOfBorrowings') {
         const yIdx = allYearsInputs.findIndex(y => y.year === yr);
         const prevY = yIdx > 0 ? allYearsInputs[yIdx - 1] : null;
+        const impliedLt =
+          fieldName === 'repaymentOfBorrowings' && prevY
+            ? Math.max(
+                0,
+                r2(
+                  (prevY.longTermBorrowings || 0) +
+                    (baseYearObj.authorizedAdditionalBorrowings ?? 0) -
+                    Math.abs(finalVal)
+                )
+              )
+            : Math.max(0, finalVal);
         const recalc = recalculateYearOnLoanOrRateChange(updatedYear, prevY, assumptions, {
-          ...(fieldName === 'longTermBorrowings'
-            ? { longTermBorrowings: Math.max(0, finalVal), hasCustomLongTermBorrowings: true }
-            : { shortTermBorrowings: Math.max(0, finalVal), hasCustomShortTermBorrowings: true }),
+          ...(fieldName === 'shortTermBorrowings'
+            ? { shortTermBorrowings: Math.max(0, finalVal), hasCustomShortTermBorrowings: true }
+            : { longTermBorrowings: impliedLt, hasCustomLongTermBorrowings: true }),
           loanRateOverridePct: assumptions.loanInterestRatePct ?? 15.5,
           recalculateFinanceCostFromDebt: !baseYearObj.isScheduleLocked,
         });

@@ -50,8 +50,10 @@ import {
   ParsedRepaymentSchedule,
   FinancialYearEndOption,
   LoanIntegrationReport,
+  ProjectedLongTermLoanPlan,
 } from '../types/financial';
 import { AIReconciliationPanel } from './AIReconciliationPanel';
+import { ProjectedLoanSettlementCard } from './ProjectedLoanSettlementCard';
 import {
   exportIncomeStatementExcel,
   exportBalanceSheetExcel,
@@ -154,6 +156,16 @@ interface StatementsViewerProps {
   onDismissAIReconciliation?: () => void;
   hasAIReconciliationSnapshot?: boolean;
   onUndoAIReconciliation?: () => void;
+  projectedLoanPlan?: ProjectedLongTermLoanPlan;
+  aiProjLoanPreview?: ProjectedLongTermLoanPlan | null;
+  isRecommendingProjLoanAI?: boolean;
+  aiProjLoanError?: string | null;
+  hasProjLoanUndoSnapshot?: boolean;
+  onApplyGradualLoanAmortization?: () => void;
+  onRecommendProjectedLoanWithAI?: () => void;
+  onApplyAIProjectedLoanRecommendation?: () => void;
+  onDismissAIProjLoanPreview?: () => void;
+  onUndoProjLoanAmortization?: () => void;
 }
 
 export const StatementsViewer: React.FC<StatementsViewerProps> = ({
@@ -221,6 +233,16 @@ export const StatementsViewer: React.FC<StatementsViewerProps> = ({
   onDismissAIReconciliation,
   hasAIReconciliationSnapshot = false,
   onUndoAIReconciliation,
+  projectedLoanPlan,
+  aiProjLoanPreview = null,
+  isRecommendingProjLoanAI = false,
+  aiProjLoanError = null,
+  hasProjLoanUndoSnapshot = false,
+  onApplyGradualLoanAmortization,
+  onRecommendProjectedLoanWithAI,
+  onApplyAIProjectedLoanRecommendation,
+  onDismissAIProjLoanPreview,
+  onUndoProjLoanAmortization,
 }) => {
   const [savedDefaultFeedback, setSavedDefaultFeedback] = useState<boolean>(false);
   const triggerSaveDefaultConfig = () => {
@@ -1302,6 +1324,24 @@ export const StatementsViewer: React.FC<StatementsViewerProps> = ({
           onDismissAIResult={onDismissAIReconciliation || (() => {})}
           hasUndoSnapshot={hasAIReconciliationSnapshot}
           onUndoLastReconciliation={onUndoAIReconciliation || (() => {})}
+        />
+      )}
+
+      {/* Projected Long-Term Loan Gradual Amortization & Terminal NIL Settlement Card */}
+      {projectedLoanPlan && onApplyGradualLoanAmortization && onRecommendProjectedLoanWithAI && (
+        <ProjectedLoanSettlementCard
+          plan={projectedLoanPlan}
+          companyProfile={companyProfile}
+          aiPlanPreview={aiProjLoanPreview}
+          isRecommendingAI={isRecommendingProjLoanAI}
+          aiError={aiProjLoanError}
+          hasUndoSnapshot={hasProjLoanUndoSnapshot}
+          onApplyGradualAmortization={onApplyGradualLoanAmortization}
+          onRecommendWithAI={onRecommendProjectedLoanWithAI}
+          onApplyAIRecommendation={onApplyAIProjectedLoanRecommendation}
+          onDismissAIPreview={onDismissAIProjLoanPreview}
+          onUndo={onUndoProjLoanAmortization}
+          compactByDefault={true}
         />
       )}
 

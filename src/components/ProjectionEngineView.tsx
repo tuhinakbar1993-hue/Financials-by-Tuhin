@@ -1,7 +1,13 @@
 import React from 'react';
 import { Sliders, TrendingUp, Calendar, Zap, Shield, RotateCcw } from 'lucide-react';
-import { FinancialYearEndOption, ProjectionAssumptions } from '../types/financial';
+import {
+  CompanyProfile,
+  FinancialYearEndOption,
+  ProjectedLongTermLoanPlan,
+  ProjectionAssumptions,
+} from '../types/financial';
 import { YearSelectorControl } from './YearSelectorControl';
+import { ProjectedLoanSettlementCard } from './ProjectedLoanSettlementCard';
 
 interface ProjectionEngineViewProps {
   assumptions: ProjectionAssumptions;
@@ -15,6 +21,17 @@ interface ProjectionEngineViewProps {
   onSetHistoricalYears?: (years: number[]) => void;
   onSetProjectedYears?: (years: number[]) => void;
   financialYearEnd?: FinancialYearEndOption | string;
+  companyProfile?: CompanyProfile;
+  projectedLoanPlan?: ProjectedLongTermLoanPlan;
+  aiProjLoanPreview?: ProjectedLongTermLoanPlan | null;
+  isRecommendingProjLoanAI?: boolean;
+  aiProjLoanError?: string | null;
+  hasProjLoanUndoSnapshot?: boolean;
+  onApplyGradualLoanAmortization?: () => void;
+  onRecommendProjectedLoanWithAI?: () => void;
+  onApplyAIProjectedLoanRecommendation?: () => void;
+  onDismissAIProjLoanPreview?: () => void;
+  onUndoProjLoanAmortization?: () => void;
 }
 
 export const ProjectionEngineView: React.FC<ProjectionEngineViewProps> = ({
@@ -29,6 +46,17 @@ export const ProjectionEngineView: React.FC<ProjectionEngineViewProps> = ({
   onSetHistoricalYears,
   onSetProjectedYears,
   financialYearEnd,
+  companyProfile,
+  projectedLoanPlan,
+  aiProjLoanPreview = null,
+  isRecommendingProjLoanAI = false,
+  aiProjLoanError = null,
+  hasProjLoanUndoSnapshot = false,
+  onApplyGradualLoanAmortization,
+  onRecommendProjectedLoanWithAI,
+  onApplyAIProjectedLoanRecommendation,
+  onDismissAIProjLoanPreview,
+  onUndoProjLoanAmortization,
 }) => {
   const handleChange = (field: keyof ProjectionAssumptions, val: number) => {
     onUpdateAssumptions({
@@ -345,6 +373,23 @@ export const ProjectionEngineView: React.FC<ProjectionEngineViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Projected Long-Term Loan Gradual Amortization & Terminal NIL Settlement Card */}
+      {projectedLoanPlan && companyProfile && onApplyGradualLoanAmortization && onRecommendProjectedLoanWithAI && (
+        <ProjectedLoanSettlementCard
+          plan={projectedLoanPlan}
+          companyProfile={companyProfile}
+          aiPlanPreview={aiProjLoanPreview}
+          isRecommendingAI={isRecommendingProjLoanAI}
+          aiError={aiProjLoanError}
+          hasUndoSnapshot={hasProjLoanUndoSnapshot}
+          onApplyGradualAmortization={onApplyGradualLoanAmortization}
+          onRecommendWithAI={onRecommendProjectedLoanWithAI}
+          onApplyAIRecommendation={onApplyAIProjectedLoanRecommendation}
+          onDismissAIPreview={onDismissAIProjLoanPreview}
+          onUndo={onUndoProjLoanAmortization}
+        />
+      )}
     </div>
   );
 };

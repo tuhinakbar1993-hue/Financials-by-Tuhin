@@ -32,6 +32,7 @@ import {
   normalizeFinancialYearEnd,
   getFinancialYearBounds,
   findFinancialYearForDate,
+  applyProjectedLoanAmortizationToYears,
 } from './financialEngine';
 
 export interface RunAuditParams {
@@ -406,15 +407,22 @@ export function runComprehensiveCharteredAudit(params: RunAuditParams): Chartere
     // (H) Finance Cost vs Debt Balance Alignment at Configured Loan Interest Rate (15.50% default)
     const debtBal = r2((inp.longTermBorrowings || 0) + (inp.shortTermBorrowings || 0));
     const prevDebtBal = prevInp ? r2((prevInp.longTermBorrowings || 0) + (prevInp.shortTermBorrowings || 0)) : debtBal;
+    const avgDebtBal = r2((prevDebtBal + debtBal) / 2);
     const referenceDebt = inp.isProjected && prevDebtBal > 0 ? prevDebtBal : debtBal;
-    if (!inp.isScheduleLocked && referenceDebt > 0 && targetLoanRate > 0) {
-      const impliedRatePct = (inp.financeCost / referenceDebt) * 100;
+    if (!inp.isScheduleLocked && (referenceDebt > 0 || avgDebtBal > 0) && targetLoanRate > 0) {
+      const impliedRateOnRef = referenceDebt > 0 ? (inp.financeCost / referenceDebt) * 100 : 0;
+      const impliedRateOnAvg = avgDebtBal > 0 ? (inp.financeCost / avgDebtBal) * 100 : impliedRateOnRef;
+      const impliedRatePct =
+        inp.isProjected && avgDebtBal > 0 && Math.abs(impliedRateOnAvg - targetLoanRate) < Math.abs(impliedRateOnRef - targetLoanRate)
+          ? impliedRateOnAvg
+          : impliedRateOnRef;
       const devPp = Math.abs(impliedRatePct - targetLoanRate);
       const isProjDeviation = inp.isProjected && devPp > Math.max(4.5, targetLoanRate * 0.35);
       const isHistZeroInterest = !inp.isProjected && debtBal > 0 && inp.financeCost === 0;
       if (isProjDeviation || isHistZeroInterest) {
         rateMismatchCount++;
-        const expectedFinCost = Math.round(referenceDebt * (targetLoanRate / 100));
+        const calcBase = inp.isProjected && avgDebtBal > 0 ? avgDebtBal : referenceDebt;
+        const expectedFinCost = Math.round(calcBase * (targetLoanRate / 100));
         findings.push({
           id: `audit-rate-mismatch-${yr}`,
           year: yr,
@@ -424,7 +432,7 @@ export function runComprehensiveCharteredAudit(params: RunAuditParams): Chartere
           title: `Interest Rate vs Loan Balance Discrepancy (${yr})`,
           description: isHistZeroInterest
             ? `Unpaid historical loan balance (${fmtNum(debtBal)}) carries 0 Finance Cost despite an active ${targetLoanRate.toFixed(2)}% interest rate.`
-            : `Implied effective borrowing rate in ${yr} is ${impliedRatePct.toFixed(2)}% (Finance Cost ${fmtNum(inp.financeCost)} on Debt ${fmtNum(referenceDebt)}), deviating significantly from configured ${targetLoanRate.toFixed(2)}%.`,
+            : `Implied effective borrowing rate in ${yr} is ${impliedRatePct.toFixed(2)}% (Finance Cost ${fmtNum(inp.financeCost)} on avg debt ${fmtNum(calcBase)}), deviating significantly from configured ${targetLoanRate.toFixed(2)}%.`,
           impactSummary: 'Understates/overstates debt servicing burden, Interest Coverage, and Taxable Profit.',
           currentValue: `${impliedRatePct.toFixed(2)}% (${fmtNum(inp.financeCost)})`,
           expectedValue: `~${targetLoanRate.toFixed(2)}% (~${fmtNum(expectedFinCost)})`,
@@ -618,13 +626,7 @@ export function runComprehensiveCharteredAudit(params: RunAuditParams): Chartere
       parsedSchedule.closingBalance !== undefined &&
       Math.abs(parsedSchedule.closingBalance) >= 0.05
   );
-  const expectZeroFinalLt = Boolean(
-    !scheduleHasNonZeroResidual &&
-      (isScheduleImplemented ||
-        (parsedSchedule?.isValid &&
-          parsedSchedule.closingBalance !== undefined &&
-          Math.abs(parsedSchedule.closingBalance) < 0.05))
-  );
+  const expectZeroFinalLt = Boolean(!scheduleHasNonZeroResidual && finalProjInp);
   if (finalProjInp && isElementActive('bs_longTermBorrowings')) {
     const finalLtBs = balanceSheets.find(b => b.year === finalProjInp.year)?.longTermBorrowings ?? finalProjInp.longTermBorrowings ?? 0;
     if (scheduleHasNonZeroResidual && Math.abs(finalLtBs) > 0.05) {
@@ -643,31 +645,36 @@ export function runComprehensiveCharteredAudit(params: RunAuditParams): Chartere
         requiresManualVerification: true,
         manualGuidance: 'Extend schedule horizon or confirm whether unamortized balloon/residual principal is intentional.',
       });
-    } else if (expectZeroFinalLt && finalLtBs > 0.05) {
+    } else if (expectZeroFinalLt && Math.abs(finalLtBs) > 0.05) {
       schedLockGapCount++;
       findings.push({
         id: `audit-final-year-lt-not-nil-${finalProjInp.year}`,
         year: finalProjInp.year,
         severity: 'critical',
         category: 'Loan Rescheduling & Debt Servicing',
-        standardRef: 'Rescheduling Terminal Settlement (Final Year LT Loan = NIL)',
-        title: `Unsettled Long-Term Borrowings in Final Projected Year (${finalProjInp.year})`,
-        description: `Final projected financial year ${finalProjInp.year} still carries Long-Term Borrowings of ${fmtNum(finalLtBs)} despite complete settlement under the Repayment Schedule.`,
-        impactSummary: 'Balance Sheet fails to reflect NIL (0) long-term debt maturity at proposal completion.',
+        standardRef: 'Projected Terminal Settlement (Final Year LT Loan = NIL)',
+        title: `Unsettled Long-Term Loan in Final Projected Year (${finalProjInp.year})`,
+        description: `Final projected financial year ${finalProjInp.year} carries Long-Term Borrowings of ${fmtNum(finalLtBs)}. Projected Long-Term Loan must decrease progressively across projected years and close at 0.00 (NIL) in FY ${finalProjInp.year}.`,
+        impactSummary: 'Statement of Financial Position fails to reflect full gradual loan settlement (NIL) by the final projected year.',
         currentValue: fmtNum(finalLtBs),
-        expectedValue: '0 (NIL)',
-        isAutoRectifiable: true,
-        requiresManualVerification: false,
-        rectificationAction: 'SETTLE_FINAL_YEAR_LT_BORROWINGS',
-        rectificationPreview: `Settle remaining ${fmtNum(finalLtBs)} principal in ${finalProjInp.year} so Long-Term Borrowings close at NIL (0).`,
+        expectedValue: '0.00 (NIL)',
+        isAutoRectifiable: !finalProjInp.isScheduleLocked,
+        requiresManualVerification: Boolean(finalProjInp.isScheduleLocked),
+        rectificationAction: finalProjInp.isScheduleLocked ? undefined : 'SETTLE_FINAL_YEAR_LT_BORROWINGS',
+        rectificationPreview: finalProjInp.isScheduleLocked
+          ? undefined
+          : `Apply gradual cash-capacity principal repayments across projected years so Long-Term Loan decreases progressively and reaches 0.00 (NIL) in ${finalProjInp.year}.`,
+        manualGuidance: finalProjInp.isScheduleLocked
+          ? 'Unlock schedule lock on the terminal projected year or extend the projection horizon to cover all scheduled installments.'
+          : undefined,
       });
     } else if (Math.abs(finalLtBs) <= 0.05) {
       passedChecks.push({
         id: 'pass-final-lt-nil',
         category: 'Loan Rescheduling & Debt Servicing',
-        standardRef: 'Rescheduling Terminal Settlement',
-        label: `Final Projected Year (${finalProjInp.year}) Long-Term Borrowings Settled to NIL (0)`,
-        detail: `All rescheduled Long-Term Borrowings amortize completely to 0.00 by ${finalProjInp.year}.`,
+        standardRef: 'Projected Terminal Settlement',
+        label: `Final Projected Year (${finalProjInp.year}) Long-Term Borrowings Settled to NIL (0.00)`,
+        detail: `Long-Term Loan amortizes gradually across projected periods and closes at 0.00 in FY ${finalProjInp.year}.`,
       });
     }
   }
@@ -1045,41 +1052,22 @@ export function applyInstantAuditRectifications(
           ...blendedDrivers,
         });
       } else if (action === 'SETTLE_FINAL_YEAR_LT_BORROWINGS') {
-        nextOverrides = clearOverridesMatching(nextOverrides, yr, [], ['bs_longTermBorrowings']);
-        const prevLt = prevYr ? Math.max(0, prevYr.longTermBorrowings || 0) : 0;
-        const currAdd = isScheduleImplemented
-          ? Math.max(0, currYr.authorizedAdditionalBorrowings || 0)
-          : Math.max(0, currYr.financingProceedsBorrowings || 0);
-        const settledRepayment = prevYr
-          ? r2(prevLt + currAdd)
-          : r2((currYr.repaymentOfBorrowings || 0) + Math.max(0, currYr.longTermBorrowings || 0));
-        const updatedBase: YearDataInput = {
-          ...currYr,
-          longTermBorrowings: 0,
-          hasCustomLongTermBorrowings: true,
-          repaymentOfBorrowings: settledRepayment,
-          financingRepaymentBorrowings: -settledRepayment,
-          financingProceedsBorrowings: currAdd,
-        };
-        const derived = deriveDependentFinancials(
-          updatedBase,
-          prevYr,
-          nextAssumptions,
-          updatedBase,
-          { targetClosingLT: 0 }
-        );
-        workingYears[idx] =
-          isScheduleImplemented && !(currYr.authorizedAdditionalBorrowings && currYr.authorizedAdditionalBorrowings > 0)
-            ? {
-                ...derived,
-                financingProceedsBorrowings: 0,
-                repaymentOfBorrowings: settledRepayment,
-                financingRepaymentBorrowings: -settledRepayment,
-                cashFlowFromFinancing: r2(
-                  (derived.financingProceedsShares || 0) - settledRepayment + (derived.financingDividendsPaid || 0)
-                ),
-              }
-            : derived;
+        for (const py of workingYears.filter(w => w.isProjected)) {
+          nextOverrides = clearOverridesMatching(nextOverrides, py.year, [], [
+            'bs_longTermBorrowings',
+            'cf_repaymentOfBorrowings',
+            'cf_financingRepaymentBorrowings',
+          ]);
+        }
+        const amortizedRes = applyProjectedLoanAmortizationToYears({
+          allYearsInputs: workingYears,
+          assumptions: nextAssumptions,
+        });
+        for (let k = 0; k < amortizedRes.updatedYears.length; k++) {
+          const u = amortizedRes.updatedYears[k];
+          workingYears[k] = u;
+          if (u.isProjected) touchedYears.add(u.year);
+        }
       } else if (action === 'SYNC_CF_CASH_TIE') {
         nextOverrides = clearOverridesMatching(nextOverrides, yr, ['cf_'], ['bs_cashAndEquivalents']);
         const tmpOpts = { statementConfig, cellOverrides: nextOverrides };
