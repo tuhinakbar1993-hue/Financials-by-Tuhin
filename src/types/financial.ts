@@ -1196,3 +1196,127 @@ export interface AIUploadedReportGenerationResult {
   }>;
 }
 
+// ---------------- AI AUTOMATIC RECONCILIATION & USER INPUT PROTECTION TYPES ---------------- //
+
+export type ProtectedInputSource =
+  | 'driver_entry'
+  | 'statement_cell'
+  | 'fixed_asset_cell'
+  | 'autofill_anchor'
+  | 'excel_upload'
+  | 'repayment_schedule'
+  | 'custom_item'
+  | 'visibility_omission';
+
+export interface ProtectedUserInputEntry {
+  key: string;
+  year?: number;
+  statement: 'driver' | 'income' | 'balanceSheet' | 'cashFlow' | 'equity' | 'fixedAssets' | 'config';
+  field: string;
+  label: string;
+  value: number | boolean;
+  source: ProtectedInputSource;
+  enteredAt: string;
+  isProtected: boolean;
+}
+
+export interface ReconciliationChangeEvent {
+  id: string;
+  timestamp: string;
+  action: 'edit' | 'omit' | 'restore' | 'add' | 'auto_fill' | 'config_change';
+  statement: string;
+  field: string;
+  label: string;
+  year?: number;
+  previousValue?: number | boolean;
+  newValue: number | boolean;
+  autoCascadedCount: number;
+  autoCascadedSummary: string[];
+}
+
+export type DetectedDiscrepancyCategory =
+  | 'BALANCE_SHEET_IMBALANCE'
+  | 'CASH_FLOW_VARIANCE'
+  | 'EQUITY_CONTINUITY'
+  | 'FIXED_ASSETS_SYNC'
+  | 'INCOME_ARITHMETIC'
+  | 'INTER_PERIOD_CONSISTENCY'
+  | 'PAIRED_OMISSION_OR_CONFLICT';
+
+export interface DetectedModelDiscrepancy {
+  id: string;
+  year: number;
+  severity: 'critical' | 'warning';
+  category: DetectedDiscrepancyCategory;
+  title: string;
+  description: string;
+  originatingItem: string;
+  affectedStatements: string[];
+  currentValue: number;
+  expectedValue: number;
+  variance: number;
+  requiresProtectedInputPermission: boolean;
+  conflictingProtectedKeys: string[];
+  recommendedGuidance: string;
+}
+
+export type AIReconciliationTargetType =
+  | 'year_driver'
+  | 'statement_cell'
+  | 'fixed_asset_cell'
+  | 'custom_item'
+  | 'clear_cell_override';
+
+export interface AIReconciliationAdjustmentProposal {
+  id: string;
+  year: number;
+  targetType: AIReconciliationTargetType;
+  statement: 'income' | 'balanceSheet' | 'cashFlow' | 'equity' | 'fixedAssets' | 'driver';
+  field: string;
+  itemLabel: string;
+  targetKey: string;
+  originalValue: number;
+  proposedValue: number;
+  adjustmentAmount: number;
+  reason: string;
+  affectedItems: string[];
+  calculationExplanation: string;
+  overallImpact: string;
+  modifiesProtectedUserInput: boolean;
+  permissionRequiredReason?: string;
+  status: 'pending' | 'approved' | 'rejected' | 'modified';
+  userModifiedValue?: number;
+}
+
+export interface AIReconciliationUnresolvedIssue {
+  id: string;
+  year?: number;
+  title: string;
+  cause: string;
+  blockedByProtectedInputs: string[];
+  recommendedAction: string;
+}
+
+export interface AIReconciliationSessionResult {
+  analyzedAt: string;
+  modelUsed: string;
+  fallbackUsed: boolean;
+  summary: string;
+  discrepancyCountBefore: number;
+  proposals: AIReconciliationAdjustmentProposal[];
+  unresolvedIssues: AIReconciliationUnresolvedIssue[];
+  requiresUserApproval: boolean;
+}
+
+export interface AIReconciliationUndoSnapshot {
+  capturedAt: string;
+  description: string;
+  historicalYearsStore: Record<number, YearDataInput>;
+  customProjectedOverrides: Record<number, YearDataInput>;
+  assumptions: ProjectionAssumptions;
+  cellOverrides: StatementCellOverrides;
+  statementConfig: StatementConfigItem[];
+  protectedUserInputs: Record<string, ProtectedUserInputEntry>;
+}
+
+

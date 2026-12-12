@@ -403,6 +403,40 @@ STRICT NON-ALTERATION RULES:
    - reconciliationFindings: 2 to 5 concise bullet strings reporting Balance Sheet check status (Assets vs Equity+Liabilities) and Cash Flow status on the verbatim uploaded figures without changing them.
    - noteNarratives: concise, formal statutory note paragraphs for Note 1 (Corporate & Entity Profile) and Note 2 (Basis of Preparation citing exact Accounting Framework, Financial Year End, Currency, Unit, and Previous/Projected years covered).`;
 
+const RECONCILIATION_ATTEMPT_TIMEOUT_MS = 35_000;
+const RECONCILIATION_FALLBACK_CHAIN: readonly string[] = [PRIMARY_GEMINI_MODEL, 'gemini-3.5-flash-lite'];
+
+const RECONCILIATION_SYSTEM_INSTRUCTION = `You are a Senior Chartered Accountant & AI Financial Statement Reconciliation Engine.
+Analyze detected discrepancies across the 5 interconnected financial statements (Income Statement, Balance Sheet, Cash Flow Statement, Statement of Changes in Equity, and Schedule of Fixed Assets) and propose realistic, accounting-sound adjustments.
+
+STRICT RECONCILIATION & USER-INPUT PROTECTION RULES:
+1. PROTECT USER-ENTERED INPUTS: Every key in "protectedInputs" (plus any schedule-locked year's financeCost/repaymentOfBorrowings/longTermBorrowings) is STRICTLY PROTECTED.
+   - ALWAYS prefer adjusting NON-PROTECTED changeable items first (e.g., otherNonCurrentAssets, otherCurrentAssets, tradeReceivables, tradePayables, otherPayables, operatingExpenses, costOfSales, clear_cell_override on stale subtotals, or cash/equity tie-outs).
+   - ONLY propose modifying a protected user input if mathematical reconciliation is genuinely IMPOSSIBLE without changing it. In that case, you MUST set modifiesProtectedUserInput=true and provide a clear permissionRequiredReason explaining why changing that protected input is necessary.
+2. REALISTIC ACCOUNTING RELATIONSHIPS: Base proposed values on historical/projected financial ratios, margins, working capital days, depreciation rates, and double-entry accounting identities. Avoid arbitrary plugs or unrealistic distortions.
+3. EXACT FIELD TARGETING: For each proposal, return:
+   - year (4-digit integer)
+   - targetType: one of "statement_cell", "year_driver", "fixed_asset_cell", "custom_item", "clear_cell_override"
+   - statement: one of "income", "balanceSheet", "cashFlow", "equity", "fixedAssets", "driver"
+   - field: exact camelCase field name matching the statement model:
+     * income fields: revenue, costOfSales, operatingExpenses, depreciationExpense, interestIncome, financeCost, taxExpense, netProfit
+     * balanceSheet fields: cashAndEquivalents, tradeReceivables, otherReceivables, closingInventory, otherCurrentAssets, propertyPlantEquipment, intangibleAssets, otherNonCurrentAssets, tradePayables, otherPayables, shortTermBorrowings, currentTaxPayable, longTermBorrowings, shareCapital, retainedEarnings, reserves
+     * cashFlow fields: profitBeforeTax, adjDepreciation, adjAmortization, adjFinanceCost, adjInterestIncome, adjLossGainDisposal, changeInInventory, changeInReceivables, changeInOtherReceivables, changeInOtherCA, changeInPayables, changeInOtherPayables, incomeTaxPaid, financeCostPaid, purchasePPE, salePPE, purchaseIntangibles, interestReceived, dividendsReceived, financingProceedsShares, financingProceedsBorrowings, repaymentOfBorrowings, financingDividendsPaid, openingCash
+     * equity fields: openingShareCapital, shareCapitalIssued, openingRetainedEarnings, netProfitForYear, dividendsPaid, openingReserves, otherComprehensiveIncome
+     * fixedAssets fields (only with targetType="fixed_asset_cell"): "0_depCharge", "0_additions", etc.
+     * year_driver fields (only with targetType="year_driver"): salesRevenue, costOfSales, operatingExpenses, closingInventory, tradeReceivables, otherReceivables, otherCurrentAssets, tradePayables, otherPayables, fixedAssetsGross, fixedAssetsAdditions, financeCost, netProfit, repaymentOfBorrowings, longTermBorrowings, shortTermBorrowings, dividendsPaid
+   - itemLabel: human-readable line item name
+   - originalValue: exact current numeric value from yearSummaries
+   - proposedValue: exact numeric value after adjustment
+   - reason: concise accounting rationale citing ratios/identities
+   - affectedItems: array of interconnected items/statements updated as a result
+   - calculationExplanation: exact formula / arithmetic showing how proposedValue resolves the discrepancy
+   - overallImpact: concise summary of impact on P&L, BS check, CF tie-out, and Equity
+   - modifiesProtectedUserInput: boolean
+   - permissionRequiredReason: string (required if modifiesProtectedUserInput=true, otherwise empty string)
+4. UNRESOLVABLE ISSUES: If a discrepancy cannot be resolved safely without breaking protected inputs or contradictory constraints, record it in "unresolvedIssues" with cause, blockedByProtectedInputs, and recommendedAction.
+5. DO NOT duplicate proposals for the same (year, statement, field). Keep summary concise (<=40 words).`;
+
 interface InFlightTask<T> {
   promise: Promise<T>;
   listeners: Set<(evt: { phase: string; message: string; model?: string; attempt?: number }) => void>;
@@ -417,11 +451,13 @@ async function startServer() {
   const periodAnalysisCache = new Map<string, CacheEntry<Record<string, unknown>>>();
   const excelParseCache = new Map<string, CacheEntry<Record<string, unknown>>>();
   const excelReportGenCache = new Map<string, CacheEntry<Record<string, unknown>>>();
+  const reconciliationCache = new Map<string, CacheEntry<Record<string, unknown>>>();
   const ocrInFlight = new Map<string, InFlightTask<Record<string, unknown>>>();
   const loanAdjInFlight = new Map<string, InFlightTask<Record<string, unknown>>>();
   const periodAnalysisInFlight = new Map<string, Promise<Record<string, unknown>>>();
   const excelParseInFlight = new Map<string, Promise<Record<string, unknown>>>();
   const excelReportGenInFlight = new Map<string, Promise<Record<string, unknown>>>();
+  const reconciliationInFlight = new Map<string, Promise<Record<string, unknown>>>();
 
   app.use(express.json({ limit: '25mb' }));
 
@@ -1864,6 +1900,351 @@ async function startServer() {
           excelReportGenInFlight.delete(cacheKey);
         });
         excelReportGenInFlight.set(cacheKey, pending);
+      }
+
+      const result = await pending;
+      return res.json(result);
+    } catch (err) {
+      if (err instanceof AIExhaustedError) {
+        return res.status(err.status).json({
+          error: err.message,
+          retryable: err.retryable,
+          attemptsCount: err.attemptsCount,
+          modelsTried: err.modelsTried,
+        });
+      }
+      const classified = classifyGeminiError(err);
+      return res.status(classified.status).json({
+        error: classified.userMessage,
+        retryable: classified.retryable,
+      });
+    }
+  });
+
+  // Server-side AI Automatic Financial Statement Reconciliation & Realistic Adjustment Analysis
+  app.post('/api/reconciliation/analyze', async (req, res) => {
+    try {
+      const apiKey = process.env.GEMINI_API_KEY;
+      if (!apiKey) {
+        return res.status(503).json({
+          error:
+            'GEMINI_API_KEY is not configured. Open Settings > Secrets to configure your Gemini API key before running AI Automatic Statement Reconciliation.',
+          retryable: false,
+        });
+      }
+
+      const body = req.body as Record<string, unknown> | undefined;
+      if (!body || typeof body !== 'object') {
+        return res.status(400).json({ error: 'Invalid request payload for AI reconciliation.', retryable: false });
+      }
+
+      const discrepancies = Array.isArray(body.discrepancies) ? body.discrepancies : [];
+      const yearSummaries = Array.isArray(body.yearSummaries) ? body.yearSummaries : [];
+      const protectedInputs = Array.isArray(body.protectedInputs) ? body.protectedInputs : [];
+      const hiddenConfigItems = Array.isArray(body.hiddenConfigItems) ? body.hiddenConfigItems : [];
+      const customItems = Array.isArray(body.customItems) ? body.customItems : [];
+      const recentChanges = Array.isArray(body.recentChanges) ? body.recentChanges : [];
+      const companyProfile =
+        body.companyProfile && typeof body.companyProfile === 'object' ? body.companyProfile : {};
+      const assumptions =
+        body.assumptions && typeof body.assumptions === 'object' ? body.assumptions : {};
+
+      if (yearSummaries.length === 0) {
+        return res.status(400).json({ error: 'yearSummaries are required for AI reconciliation.', retryable: false });
+      }
+
+      if (discrepancies.length === 0) {
+        return res.json({
+          analyzedAt: new Date().toISOString(),
+          modelUsed: PRIMARY_GEMINI_MODEL,
+          fallbackUsed: false,
+          summary: 'All financial statements, cash flows, fixed assets, and equity schedules are fully reconciled with zero discrepancies.',
+          proposals: [],
+          unresolvedIssues: [],
+        });
+      }
+
+      const compactInput = JSON.stringify({
+        companyProfile,
+        assumptions,
+        discrepancies: discrepancies.slice(0, 40),
+        protectedInputs: protectedInputs.slice(0, 120),
+        hiddenConfigItems: hiddenConfigItems.slice(0, 60),
+        customItems: customItems.slice(0, 40),
+        recentChanges: recentChanges.slice(0, 10),
+        yearSummaries: yearSummaries.slice(0, 25),
+      });
+
+      const cacheKey = hashPayload(compactInput);
+      const cached = getCachedEntry(reconciliationCache, cacheKey);
+      if (cached) {
+        return res.json({
+          ...cached,
+          analyzedAt: new Date().toISOString(),
+        });
+      }
+
+      // Build server-side set of protected keys for strict enforcement
+      const protectedKeySet = new Set<string>();
+      const protectedLabelByKey = new Map<string, string>();
+      const scheduleLockedYears = new Set<number>();
+      for (const ys of yearSummaries) {
+        if (ys && typeof ys === 'object') {
+          const obj = ys as Record<string, unknown>;
+          if (obj.isScheduleLocked && typeof obj.year === 'number') {
+            scheduleLockedYears.add(obj.year);
+          }
+        }
+      }
+      for (const pi of protectedInputs) {
+        if (pi && typeof pi === 'object') {
+          const entry = pi as Record<string, unknown>;
+          if (entry.isProtected !== false && typeof entry.key === 'string') {
+            protectedKeySet.add(entry.key);
+            protectedLabelByKey.set(entry.key, String(entry.label || entry.key));
+          }
+        }
+      }
+
+      let pending = reconciliationInFlight.get(cacheKey);
+      if (!pending) {
+        pending = (async (): Promise<Record<string, unknown>> => {
+          const ai = getGeminiClient(apiKey);
+          const responseSchema = {
+            type: Type.OBJECT,
+            properties: {
+              summary: { type: Type.STRING },
+              proposals: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    year: { type: Type.INTEGER },
+                    targetType: { type: Type.STRING },
+                    statement: { type: Type.STRING },
+                    field: { type: Type.STRING },
+                    itemLabel: { type: Type.STRING },
+                    originalValue: { type: Type.NUMBER },
+                    proposedValue: { type: Type.NUMBER },
+                    reason: { type: Type.STRING },
+                    affectedItems: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                    calculationExplanation: { type: Type.STRING },
+                    overallImpact: { type: Type.STRING },
+                    modifiesProtectedUserInput: { type: Type.BOOLEAN },
+                    permissionRequiredReason: { type: Type.STRING },
+                  },
+                  required: [
+                    'year',
+                    'targetType',
+                    'statement',
+                    'field',
+                    'itemLabel',
+                    'originalValue',
+                    'proposedValue',
+                    'reason',
+                    'affectedItems',
+                    'calculationExplanation',
+                    'overallImpact',
+                    'modifiesProtectedUserInput',
+                  ],
+                },
+              },
+              unresolvedIssues: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    year: { type: Type.INTEGER },
+                    title: { type: Type.STRING },
+                    cause: { type: Type.STRING },
+                    blockedByProtectedInputs: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                    recommendedAction: { type: Type.STRING },
+                  },
+                  required: ['title', 'cause', 'blockedByProtectedInputs', 'recommendedAction'],
+                },
+              },
+            },
+            required: ['summary', 'proposals', 'unresolvedIssues'],
+          };
+
+          const resilient = await executeResilientGeminiTask({
+            models: RECONCILIATION_FALLBACK_CHAIN,
+            maxRetriesPerModel: 2,
+            invoke: async (model, stripThinking) => {
+              const config: Record<string, unknown> = {
+                systemInstruction: RECONCILIATION_SYSTEM_INSTRUCTION,
+                responseMimeType: 'application/json',
+                responseSchema,
+              };
+              if (!stripThinking) {
+                config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+              }
+
+              const response = await withTimeout(
+                ai.models.generateContent({
+                  model,
+                  contents: `Analyze all detected discrepancies and propose realistic, accounting-sound adjustments to reconcile the financial statements while strictly respecting protectedInputs.\n\nMODEL DATA:\n${compactInput}`,
+                  config,
+                }),
+                RECONCILIATION_ATTEMPT_TIMEOUT_MS,
+                model
+              );
+
+              const rawText = (response.text ?? '{}').trim();
+              const parsed = JSON.parse(rawText) as {
+                summary?: unknown;
+                proposals?: unknown;
+                unresolvedIssues?: unknown;
+              };
+
+              if (typeof parsed.summary !== 'string' || !parsed.summary.trim()) {
+                throw new Error('Incomplete AI response: missing reconciliation summary.');
+              }
+
+              const validTargetTypes = new Set([
+                'year_driver',
+                'statement_cell',
+                'fixed_asset_cell',
+                'custom_item',
+                'clear_cell_override',
+              ]);
+              const validStatements = new Set([
+                'income',
+                'balanceSheet',
+                'cashFlow',
+                'equity',
+                'fixedAssets',
+                'driver',
+              ]);
+
+              const rawProposals = Array.isArray(parsed.proposals) ? parsed.proposals : [];
+              const seenTarget = new Set<string>();
+              const normalizedProposals = rawProposals
+                .filter(p => p && typeof p === 'object')
+                .map((p, idx) => {
+                  const obj = p as Record<string, unknown>;
+                  const yr = Number(obj.year);
+                  const rawTargetType = String(obj.targetType || 'statement_cell');
+                  const targetType = validTargetTypes.has(rawTargetType) ? rawTargetType : 'statement_cell';
+                  const rawStmt = String(obj.statement || 'balanceSheet');
+                  const statement = validStatements.has(rawStmt) ? rawStmt : 'balanceSheet';
+                  const field = String(obj.field || '').trim();
+                  const origVal = Number.isFinite(Number(obj.originalValue)) ? Number(obj.originalValue) : 0;
+                  const propVal = Number.isFinite(Number(obj.proposedValue)) ? Number(obj.proposedValue) : origVal;
+                  const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+
+                  const stmtShort =
+                    statement === 'balanceSheet'
+                      ? 'bs'
+                      : statement === 'cashFlow'
+                      ? 'cf'
+                      : statement === 'equity'
+                      ? 'eq'
+                      : statement;
+                  const targetKey =
+                    targetType === 'year_driver'
+                      ? `driver:${yr}:${field}`
+                      : targetType === 'fixed_asset_cell'
+                      ? `fa:${yr}:${field.replace(/^fa_/, '')}`
+                      : targetType === 'custom_item'
+                      ? `custom:${field}:${yr}`
+                      : `cell:${stmtShort}_${field}:${yr}`;
+
+                  const isScheduleLockedField =
+                    scheduleLockedYears.has(yr) &&
+                    (field === 'financeCost' ||
+                      field === 'adjFinanceCost' ||
+                      field === 'financeCostPaid' ||
+                      field === 'repaymentOfBorrowings' ||
+                      field === 'financingRepaymentBorrowings' ||
+                      field === 'longTermBorrowings');
+
+                  const matchesProtected =
+                    protectedKeySet.has(targetKey) ||
+                    protectedKeySet.has(`driver:${yr}:${field}`) ||
+                    protectedKeySet.has(`cell:${stmtShort}_${field}:${yr}`) ||
+                    isScheduleLockedField;
+
+                  const modifiesProtectedUserInput = Boolean(obj.modifiesProtectedUserInput) || matchesProtected;
+                  const rawPermReason = typeof obj.permissionRequiredReason === 'string' ? obj.permissionRequiredReason.trim() : '';
+                  const permissionRequiredReason = modifiesProtectedUserInput
+                    ? rawPermReason ||
+                      `This line item (${protectedLabelByKey.get(targetKey) || obj.itemLabel || field}) is a protected user-entered or schedule-locked input and requires your explicit permission before modification.`
+                    : undefined;
+
+                  return {
+                    id: `ai_prop_${yr}_${statement}_${field}_${idx}`,
+                    year: yr,
+                    targetType,
+                    statement,
+                    field,
+                    itemLabel: String(obj.itemLabel || field),
+                    targetKey,
+                    originalValue: r2(origVal),
+                    proposedValue: r2(propVal),
+                    adjustmentAmount: r2(propVal - origVal),
+                    reason: String(obj.reason || '').trim(),
+                    affectedItems: Array.isArray(obj.affectedItems)
+                      ? obj.affectedItems.filter((a): a is string => typeof a === 'string' && a.trim().length > 0)
+                      : [],
+                    calculationExplanation: String(obj.calculationExplanation || '').trim(),
+                    overallImpact: String(obj.overallImpact || '').trim(),
+                    modifiesProtectedUserInput,
+                    permissionRequiredReason,
+                    status: 'pending',
+                  };
+                })
+                .filter(p => {
+                  if (!Number.isInteger(p.year) || !p.field) return false;
+                  const dedupKey = `${p.year}|${p.statement}|${p.field}|${p.targetType}`;
+                  if (seenTarget.has(dedupKey)) return false;
+                  seenTarget.add(dedupKey);
+                  return true;
+                });
+
+              const rawUnresolved = Array.isArray(parsed.unresolvedIssues) ? parsed.unresolvedIssues : [];
+              const normalizedUnresolved = rawUnresolved
+                .filter(u => u && typeof u === 'object')
+                .map((u, idx) => {
+                  const obj = u as Record<string, unknown>;
+                  return {
+                    id: `ai_unres_${idx}`,
+                    year: Number.isInteger(Number(obj.year)) ? Number(obj.year) : undefined,
+                    title: String(obj.title || 'Unresolved Discrepancy'),
+                    cause: String(obj.cause || ''),
+                    blockedByProtectedInputs: Array.isArray(obj.blockedByProtectedInputs)
+                      ? obj.blockedByProtectedInputs.filter((s): s is string => typeof s === 'string')
+                      : [],
+                    recommendedAction: String(obj.recommendedAction || ''),
+                  };
+                });
+
+              return {
+                summary: parsed.summary.trim(),
+                proposals: normalizedProposals,
+                unresolvedIssues: normalizedUnresolved,
+              };
+            },
+          });
+
+          const payload: Record<string, unknown> = {
+            ...resilient.value,
+            analyzedAt: new Date().toISOString(),
+            modelUsed: resilient.modelUsed,
+            fallbackUsed: resilient.fallbackUsed,
+          };
+          setCachedEntry(reconciliationCache, cacheKey, payload);
+          return payload;
+        })().finally(() => {
+          reconciliationInFlight.delete(cacheKey);
+        });
+        reconciliationInFlight.set(cacheKey, pending);
       }
 
       const result = await pending;

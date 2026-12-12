@@ -18,6 +18,10 @@ import {
   FileSpreadsheet,
 } from 'lucide-react';
 import {
+  AIReconciliationSessionResult,
+  DetectedModelDiscrepancy,
+  ProtectedUserInputEntry,
+  ReconciliationChangeEvent,
   YearDataInput,
   CompanyProfile,
   ProjectionAssumptions,
@@ -38,6 +42,7 @@ import {
   UploadedExcelParsedWorkbook,
   ExcelUploadSnapshot,
 } from '../types/financial';
+import { AIReconciliationPanel } from './AIReconciliationPanel';
 import {
   calculateFinancialRatios,
   FinancialRatios,
@@ -136,6 +141,23 @@ interface FinancialDataEntryProps {
   initialShowExcelUploadStudio?: boolean;
   onOpenCompanyModal?: () => void;
   onJumpToStatements?: () => void;
+  detectedDiscrepancies?: DetectedModelDiscrepancy[];
+  protectedUserInputs?: Record<string, ProtectedUserInputEntry>;
+  recentChangeEvents?: ReconciliationChangeEvent[];
+  autoCascadeEnabled?: boolean;
+  onToggleAutoCascade?: (enabled: boolean) => void;
+  onToggleProtectedKey?: (key: string, isProtected: boolean) => void;
+  aiReconciliationResult?: AIReconciliationSessionResult | null;
+  isAIReconciling?: boolean;
+  aiReconciliationError?: string | null;
+  onRunAIReconciliation?: () => void;
+  onApproveAIProposal?: (proposalId: string) => void;
+  onModifyAndApproveAIProposal?: (proposalId: string, modifiedValue: number) => void;
+  onRejectAIProposal?: (proposalId: string) => void;
+  onApproveAllSafeAIProposals?: () => void;
+  onDismissAIReconciliation?: () => void;
+  hasAIReconciliationSnapshot?: boolean;
+  onUndoAIReconciliation?: () => void;
 }
 
 export const FinancialDataEntry: React.FC<FinancialDataEntryProps> = ({
@@ -200,6 +222,23 @@ export const FinancialDataEntry: React.FC<FinancialDataEntryProps> = ({
   initialShowExcelUploadStudio = false,
   onOpenCompanyModal = () => {},
   onJumpToStatements = () => {},
+  detectedDiscrepancies = [],
+  protectedUserInputs = {},
+  recentChangeEvents = [],
+  autoCascadeEnabled = true,
+  onToggleAutoCascade,
+  onToggleProtectedKey,
+  aiReconciliationResult = null,
+  isAIReconciling = false,
+  aiReconciliationError = null,
+  onRunAIReconciliation,
+  onApproveAIProposal,
+  onModifyAndApproveAIProposal,
+  onRejectAIProposal,
+  onApproveAllSafeAIProposals,
+  onDismissAIReconciliation,
+  hasAIReconciliationSnapshot = false,
+  onUndoAIReconciliation,
 }) => {
   const [viewMode, setViewMode] = useState<'grid' | 'single'>('grid');
   const [selectedYear, setSelectedYear] = useState<number>(yearsData[0]?.year || 2023);
@@ -728,6 +767,30 @@ export const FinancialDataEntry: React.FC<FinancialDataEntryProps> = ({
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
+      )}
+
+      {/* AI Automatic Financial Statement Reconciliation & User-Input Protection */}
+      {onRunAIReconciliation && (
+        <AIReconciliationPanel
+          companyProfile={companyProfile}
+          discrepancies={detectedDiscrepancies}
+          protectedUserInputs={protectedUserInputs}
+          recentChanges={recentChangeEvents}
+          autoCascadeEnabled={autoCascadeEnabled}
+          onToggleAutoCascade={onToggleAutoCascade || (() => {})}
+          onToggleProtectedKey={onToggleProtectedKey || (() => {})}
+          aiResult={aiReconciliationResult}
+          isAnalyzing={isAIReconciling}
+          aiError={aiReconciliationError}
+          onRunAIReconciliation={onRunAIReconciliation}
+          onApproveProposal={onApproveAIProposal || (() => {})}
+          onModifyAndApproveProposal={onModifyAndApproveAIProposal || (() => {})}
+          onRejectProposal={onRejectAIProposal || (() => {})}
+          onApproveAllSafeProposals={onApproveAllSafeAIProposals || (() => {})}
+          onDismissAIResult={onDismissAIReconciliation || (() => {})}
+          hasUndoSnapshot={hasAIReconciliationSnapshot}
+          onUndoLastReconciliation={onUndoAIReconciliation || (() => {})}
+        />
       )}
 
       {/* Dedicated Auto-Fill Remaining Years Facility Hub */}

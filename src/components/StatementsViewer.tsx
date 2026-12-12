@@ -24,8 +24,10 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AIReconciliationSessionResult,
   AIUploadedReportGenerationResult,
   CompanyProfile,
+  DetectedModelDiscrepancy,
   IncomeStatementYear,
   BalanceSheetYear,
   CashFlowStatementYear,
@@ -34,6 +36,8 @@ import {
   FinancialNoteItem,
   StatementConfigItem,
   ProjectionAssumptions,
+  ProtectedUserInputEntry,
+  ReconciliationChangeEvent,
   StatementCellOverrides,
   StatementLabelOverrides,
   StatementFormatMode,
@@ -47,6 +51,7 @@ import {
   FinancialYearEndOption,
   LoanIntegrationReport,
 } from '../types/financial';
+import { AIReconciliationPanel } from './AIReconciliationPanel';
 import {
   exportIncomeStatementExcel,
   exportBalanceSheetExcel,
@@ -132,6 +137,23 @@ interface StatementsViewerProps {
   aiExcelReportResult?: AIUploadedReportGenerationResult | null;
   onDismissAIExcelReport?: () => void;
   onChangeFinancialYearEnd?: (fyEnd: FinancialYearEndOption) => void;
+  detectedDiscrepancies?: DetectedModelDiscrepancy[];
+  protectedUserInputs?: Record<string, ProtectedUserInputEntry>;
+  recentChangeEvents?: ReconciliationChangeEvent[];
+  autoCascadeEnabled?: boolean;
+  onToggleAutoCascade?: (enabled: boolean) => void;
+  onToggleProtectedKey?: (key: string, isProtected: boolean) => void;
+  aiReconciliationResult?: AIReconciliationSessionResult | null;
+  isAIReconciling?: boolean;
+  aiReconciliationError?: string | null;
+  onRunAIReconciliation?: () => void;
+  onApproveAIProposal?: (proposalId: string) => void;
+  onModifyAndApproveAIProposal?: (proposalId: string, modifiedValue: number) => void;
+  onRejectAIProposal?: (proposalId: string) => void;
+  onApproveAllSafeAIProposals?: () => void;
+  onDismissAIReconciliation?: () => void;
+  hasAIReconciliationSnapshot?: boolean;
+  onUndoAIReconciliation?: () => void;
 }
 
 export const StatementsViewer: React.FC<StatementsViewerProps> = ({
@@ -182,6 +204,23 @@ export const StatementsViewer: React.FC<StatementsViewerProps> = ({
   aiExcelReportResult = null,
   onDismissAIExcelReport,
   onChangeFinancialYearEnd,
+  detectedDiscrepancies = [],
+  protectedUserInputs = {},
+  recentChangeEvents = [],
+  autoCascadeEnabled = true,
+  onToggleAutoCascade,
+  onToggleProtectedKey,
+  aiReconciliationResult = null,
+  isAIReconciling = false,
+  aiReconciliationError = null,
+  onRunAIReconciliation,
+  onApproveAIProposal,
+  onModifyAndApproveAIProposal,
+  onRejectAIProposal,
+  onApproveAllSafeAIProposals,
+  onDismissAIReconciliation,
+  hasAIReconciliationSnapshot = false,
+  onUndoAIReconciliation,
 }) => {
   const [savedDefaultFeedback, setSavedDefaultFeedback] = useState<boolean>(false);
   const triggerSaveDefaultConfig = () => {
@@ -1240,6 +1279,30 @@ export const StatementsViewer: React.FC<StatementsViewerProps> = ({
             Done Editing
           </button>
         </div>
+      )}
+
+      {/* AI Automatic Financial Statement Reconciliation & User-Input Protection Panel */}
+      {onRunAIReconciliation && (
+        <AIReconciliationPanel
+          companyProfile={companyProfile}
+          discrepancies={detectedDiscrepancies}
+          protectedUserInputs={protectedUserInputs}
+          recentChanges={recentChangeEvents}
+          autoCascadeEnabled={autoCascadeEnabled}
+          onToggleAutoCascade={onToggleAutoCascade || (() => {})}
+          onToggleProtectedKey={onToggleProtectedKey || (() => {})}
+          aiResult={aiReconciliationResult}
+          isAnalyzing={isAIReconciling}
+          aiError={aiReconciliationError}
+          onRunAIReconciliation={onRunAIReconciliation}
+          onApproveProposal={onApproveAIProposal || (() => {})}
+          onModifyAndApproveProposal={onModifyAndApproveAIProposal || (() => {})}
+          onRejectProposal={onRejectAIProposal || (() => {})}
+          onApproveAllSafeProposals={onApproveAllSafeAIProposals || (() => {})}
+          onDismissAIResult={onDismissAIReconciliation || (() => {})}
+          hasUndoSnapshot={hasAIReconciliationSnapshot}
+          onUndoLastReconciliation={onUndoAIReconciliation || (() => {})}
+        />
       )}
 
       {/* Exact PDF Compliance Format Modes */}

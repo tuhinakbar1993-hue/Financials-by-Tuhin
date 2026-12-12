@@ -86,6 +86,22 @@ import {
   YearSelectionDecision,
 } from './services/excelStatementImporter';
 import {
+  applyAutomaticInterconnectedCascade,
+  applyApprovedReconciliationProposals,
+  analyzeReconciliationViaAI,
+  buildProtectedCellKey,
+  buildProtectedConfigKey,
+  buildProtectedCustomKey,
+  buildProtectedDriverKey,
+  buildProtectedFAKey,
+  detectAllModelDiscrepancies,
+  isTargetKeyProtected,
+  registerProtectedInput,
+  toggleProtectedInputLock,
+} from './services/reconciliationEngine';
+import {
+  AIReconciliationSessionResult,
+  AIReconciliationUndoSnapshot,
   AIUploadedReportGenerationResult,
   CompanyProfile,
   YearDataInput,
@@ -97,6 +113,8 @@ import {
   InputMode,
   PrimaryDriverKey,
   AutoFillConfigs,
+  ProtectedUserInputEntry,
+  ReconciliationChangeEvent,
   StatementFormatMode,
   ParsedRepaymentSchedule,
   RepaymentScheduleSnapshot,
@@ -201,6 +219,15 @@ export default function App() {
   const [rectificationSnapshot, setRectificationSnapshot] = useState<InstantRectificationSnapshot | null>(null);
   const [lastAuditRunAt, setLastAuditRunAt] = useState<string | null>(null);
   const [lastRectificationAppliedCount, setLastRectificationAppliedCount] = useState<number | null>(null);
+
+  // AI Automatic Financial Statement Reconciliation & User-Input Protection State
+  const [protectedUserInputs, setProtectedUserInputs] = useState<Record<string, ProtectedUserInputEntry>>({});
+  const [recentChangeEvents, setRecentChangeEvents] = useState<ReconciliationChangeEvent[]>([]);
+  const [autoCascadeEnabled, setAutoCascadeEnabled] = useState<boolean>(true);
+  const [aiReconciliationResult, setAiReconciliationResult] = useState<AIReconciliationSessionResult | null>(null);
+  const [isAIReconciling, setIsAIReconciling] = useState<boolean>(false);
+  const [aiReconciliationError, setAiReconciliationError] = useState<string | null>(null);
+  const [aiReconciliationSnapshot, setAiReconciliationSnapshot] = useState<AIReconciliationUndoSnapshot | null>(null);
 
   // Derived: Active Historical Years based on user's flexible individual year selection
   const activeHistoricalInputs = useMemo(() => {
@@ -462,6 +489,31 @@ export default function App() {
     isScheduleImplemented,
     loanIntegrationReport,
     loanVerificationOverrides,
+  ]);
+
+  // Continuous Discrepancy Detection & Root-Cause Tracing across all 5 Statements & Fixed Assets
+  const detectedDiscrepancies = useMemo(() => {
+    return detectAllModelDiscrepancies({
+      allYearsInputs,
+      incomeStatements,
+      balanceSheets,
+      cashFlowStatements,
+      equityStatements,
+      fixedAssetsSchedule,
+      statementConfig,
+      cellOverrides,
+      protectedUserInputs,
+    });
+  }, [
+    allYearsInputs,
+    incomeStatements,
+    balanceSheets,
+    cashFlowStatements,
+    equityStatements,
+    fixedAssetsSchedule,
+    statementConfig,
+    cellOverrides,
+    protectedUserInputs,
   ]);
 
   // Synchronize parsed schedule year-wise aggregation when FY end or model years change
@@ -1011,6 +1063,180 @@ export default function App() {
     setLastAuditRunAt(new Date().toISOString());
   };
 
+  // AI Automatic Financial Statement Reconciliation Handlers
+  const appendChangeEvent = useCallback(
+    (evt: Omit<ReconciliationChangeEvent, 'id' | 'timestamp'>) => {
+      setRecentChangeEvents(prev => [
+        {
+          ...evt,
+          id: `chg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          timestamp: new Date().toISOString(),
+        },
+        ...prev.slice(0, 19),
+      ]);
+    },
+    []
+  );
+
+  const handleToggleProtectedKey = useCallback((key: string, isProtected: boolean) => {
+    setProtectedUserInputs(prev => toggleProtectedInputLock(prev, key, isProtected));
+  }, []);
+
+  const handleRunAIReconciliation = useCallback(async () => {
+    setIsAIReconciling(true);
+    setAiReconciliationError(null);
+    try {
+      const result = await analyzeReconciliationViaAI({
+        companyProfile,
+        assumptions,
+        allYearsInputs,
+        incomeStatements,
+        balanceSheets,
+        cashFlowStatements,
+        equityStatements,
+        fixedAssetsSchedule,
+        statementConfig,
+        cellOverrides,
+        protectedUserInputs,
+        discrepancies: detectedDiscrepancies,
+        recentChanges: recentChangeEvents,
+      });
+      setAiReconciliationResult(result);
+    } catch (err) {
+      setAiReconciliationError(
+        err instanceof Error ? err.message : 'AI Automatic Statement Reconciliation failed.'
+      );
+    } finally {
+      setIsAIReconciling(false);
+    }
+  }, [
+    companyProfile,
+    assumptions,
+    allYearsInputs,
+    incomeStatements,
+    balanceSheets,
+    cashFlowStatements,
+    equityStatements,
+    fixedAssetsSchedule,
+    statementConfig,
+    cellOverrides,
+    protectedUserInputs,
+    detectedDiscrepancies,
+    recentChangeEvents,
+  ]);
+
+  const applySelectedAIProposals = useCallback(
+    (proposalsToApply: AIReconciliationSessionResult['proposals'], statusUpdate: 'approved' | 'modified', modifiedMap?: Record<string, number>) => {
+      if (proposalsToApply.length === 0) return;
+      const clone = <T,>(v: T): T =>
+        typeof structuredClone === 'function' ? structuredClone(v) : JSON.parse(JSON.stringify(v));
+
+      setAiReconciliationSnapshot(prev =>
+        prev || {
+          capturedAt: new Date().toISOString(),
+          description: 'Pre-AI Reconciliation Snapshot',
+          historicalYearsStore: clone(historicalYearsStore),
+          customProjectedOverrides: clone(customProjectedOverrides),
+          assumptions: clone(assumptions),
+          cellOverrides: clone(cellOverrides),
+          statementConfig: clone(statementConfig),
+          protectedUserInputs: clone(protectedUserInputs),
+        }
+      );
+
+      const prepared = proposalsToApply.map(p => ({
+        ...p,
+        status: statusUpdate,
+        ...(modifiedMap && modifiedMap[p.id] !== undefined ? { userModifiedValue: modifiedMap[p.id] } : {}),
+      }));
+
+      const applied = applyApprovedReconciliationProposals({
+        proposals: prepared,
+        allYearsInputs,
+        historicalYearsStore,
+        customProjectedOverrides,
+        cellOverrides,
+        statementConfig,
+        assumptions,
+        protectedUserInputs,
+      });
+
+      setHistoricalYearsStore(applied.historicalYearsStore);
+      setCustomProjectedOverrides(applied.customProjectedOverrides);
+      setCellOverrides(applied.cellOverrides);
+      setStatementConfig(applied.statementConfig);
+      setProtectedUserInputs(applied.protectedUserInputs);
+
+      const appliedById = new Map(prepared.map(p => [p.id, p]));
+      setAiReconciliationResult(prev =>
+        prev
+          ? {
+              ...prev,
+              proposals: prev.proposals.map(p => appliedById.get(p.id) || p),
+            }
+          : prev
+      );
+    },
+    [
+      historicalYearsStore,
+      customProjectedOverrides,
+      assumptions,
+      cellOverrides,
+      statementConfig,
+      protectedUserInputs,
+      allYearsInputs,
+    ]
+  );
+
+  const handleApproveAIProposal = useCallback(
+    (proposalId: string) => {
+      const target = aiReconciliationResult?.proposals.find(p => p.id === proposalId);
+      if (!target) return;
+      applySelectedAIProposals([target], 'approved');
+    },
+    [aiReconciliationResult, applySelectedAIProposals]
+  );
+
+  const handleModifyAndApproveAIProposal = useCallback(
+    (proposalId: string, modifiedValue: number) => {
+      const target = aiReconciliationResult?.proposals.find(p => p.id === proposalId);
+      if (!target) return;
+      applySelectedAIProposals([target], 'modified', { [proposalId]: modifiedValue });
+    },
+    [aiReconciliationResult, applySelectedAIProposals]
+  );
+
+  const handleRejectAIProposal = useCallback((proposalId: string) => {
+    setAiReconciliationResult(prev =>
+      prev
+        ? {
+            ...prev,
+            proposals: prev.proposals.map(p => (p.id === proposalId ? { ...p, status: 'rejected' } : p)),
+          }
+        : prev
+    );
+  }, []);
+
+  const handleApproveAllSafeAIProposals = useCallback(() => {
+    const safeOnes = (aiReconciliationResult?.proposals || []).filter(
+      p => p.status === 'pending' && !p.modifiesProtectedUserInput
+    );
+    if (safeOnes.length === 0) return;
+    applySelectedAIProposals(safeOnes, 'approved');
+  }, [aiReconciliationResult, applySelectedAIProposals]);
+
+  const handleUndoAIReconciliation = useCallback(() => {
+    if (!aiReconciliationSnapshot) return;
+    setHistoricalYearsStore(aiReconciliationSnapshot.historicalYearsStore);
+    setCustomProjectedOverrides(aiReconciliationSnapshot.customProjectedOverrides);
+    setAssumptions(aiReconciliationSnapshot.assumptions);
+    setCellOverrides(aiReconciliationSnapshot.cellOverrides);
+    setStatementConfig(aiReconciliationSnapshot.statementConfig);
+    setProtectedUserInputs(aiReconciliationSnapshot.protectedUserInputs);
+    setAiReconciliationSnapshot(null);
+    setAiReconciliationResult(null);
+  }, [aiReconciliationSnapshot]);
+
   // Individual Year Selection Handlers (Previous & Projected, preserving uploaded schedule link)
   const syncImplementedScheduleForSelectedYears = (
     nextHistStore: Record<number, YearDataInput>,
@@ -1144,19 +1370,73 @@ export default function App() {
     }
   };
 
-  // Handler: Update Year Input (also clears matching statement cellOverrides so Data Entry edits take precedence)
+  // Handler: Update Year Input (tracks Protected User Inputs, clears conflicting cellOverrides, and cascades changeable items)
   const handleUpdateYearData = (updated: YearDataInput) => {
-    if (!updated.isProjected) {
-      setHistoricalYearsStore(prev => ({
-        ...prev,
-        [updated.year]: { ...updated, isProjected: false },
-      }));
-    } else {
-      setCustomProjectedOverrides(prev => ({
-        ...prev,
-        [updated.year]: updated,
-      }));
+    const prevObj = allYearsInputs.find(y => y.year === updated.year);
+    let nextProtected = { ...protectedUserInputs };
+    const changedFields: string[] = [];
+
+    if (prevObj) {
+      const numericKeys: (keyof YearDataInput)[] = [
+        'salesRevenue',
+        'costOfSales',
+        'operatingExpenses',
+        'closingInventory',
+        'tradeReceivables',
+        'otherReceivables',
+        'otherCurrentAssets',
+        'intangibleAssets',
+        'tradePayables',
+        'otherPayables',
+        'shortTermBorrowings',
+        'longTermBorrowings',
+        'shareCapital',
+        'dividendsPaid',
+        'financeCost',
+        'netProfit',
+        'repaymentOfBorrowings',
+        'fixedAssetsGross',
+        'fixedAssetsAdditions',
+        'fixedAssetsDisposals',
+        'financingProceedsShares',
+        'financingProceedsBorrowings',
+        'cashFlowFromFinancing',
+        'cashAndEquivalentsBS',
+      ];
+      for (const k of numericKeys) {
+        const prevV = prevObj[k];
+        const nextV = updated[k];
+        if (typeof nextV === 'number' && prevV !== nextV) {
+          changedFields.push(String(k));
+          nextProtected = registerProtectedInput(nextProtected, {
+            key: buildProtectedDriverKey(updated.year, String(k)),
+            year: updated.year,
+            statement: 'driver',
+            field: String(k),
+            label: String(k),
+            value: nextV,
+            source: 'driver_entry',
+          });
+        }
+      }
+      if (changedFields.length > 0) {
+        setProtectedUserInputs(nextProtected);
+      }
     }
+
+    const nextHist = !updated.isProjected
+      ? { ...historicalYearsStore, [updated.year]: { ...updated, isProjected: false } }
+      : historicalYearsStore;
+    const nextProj = updated.isProjected
+      ? { ...customProjectedOverrides, [updated.year]: updated }
+      : customProjectedOverrides;
+
+    if (!updated.isProjected) {
+      setHistoricalYearsStore(nextHist);
+    } else {
+      setCustomProjectedOverrides(nextProj);
+    }
+
     const keysToClear = [
       'income_revenue',
       'income_financeCost',
@@ -1181,20 +1461,54 @@ export default function App() {
       'cf_financeCostPaid',
       'eq_dividendsPaid',
     ];
-    setCellOverrides(prev => {
-      let changed = false;
-      const next = { ...prev };
-      for (const k of keysToClear) {
-        if (next[k]?.[updated.year] !== undefined) {
-          const yrCopy = { ...next[k] };
-          delete yrCopy[updated.year];
-          if (Object.keys(yrCopy).length === 0) delete next[k];
-          else next[k] = yrCopy;
-          changed = true;
-        }
+    let workingOverrides = { ...cellOverrides };
+    let ovChanged = false;
+    for (const k of keysToClear) {
+      if (workingOverrides[k]?.[updated.year] !== undefined) {
+        const yrCopy = { ...workingOverrides[k] };
+        delete yrCopy[updated.year];
+        if (Object.keys(yrCopy).length === 0) delete workingOverrides[k];
+        else workingOverrides[k] = yrCopy;
+        ovChanged = true;
       }
-      return changed ? next : prev;
-    });
+    }
+
+    let cascadedSummary: string[] = [];
+    if (autoCascadeEnabled && changedFields.length > 0) {
+      const updatedAll = allYearsInputs.map(y => (y.year === updated.year ? updated : y));
+      const cascade = applyAutomaticInterconnectedCascade({
+        allYearsInputs: updatedAll,
+        historicalYearsStore: nextHist,
+        customProjectedOverrides: nextProj,
+        assumptions,
+        cellOverrides: workingOverrides,
+        statementConfig,
+        protectedUserInputs: nextProtected,
+        editedStatement: 'driver',
+        editedField: changedFields[0],
+        editedYear: updated.year,
+      });
+      workingOverrides = cascade.cellOverrides;
+      cascadedSummary = cascade.cascadedSummary;
+      ovChanged = true;
+    }
+
+    if (ovChanged) {
+      setCellOverrides(workingOverrides);
+    }
+
+    if (changedFields.length > 0) {
+      appendChangeEvent({
+        action: 'edit',
+        statement: 'driver',
+        field: changedFields[0],
+        label: changedFields.join(', '),
+        year: updated.year,
+        newValue: (updated as unknown as Record<string, number>)[changedFields[0]] ?? 0,
+        autoCascadedCount: cascadedSummary.length,
+        autoCascadedSummary: cascadedSummary,
+      });
+    }
   };
 
   // Handler: Apply Auto-Fill to all remaining years for a specific primary financial driver
@@ -1224,14 +1538,51 @@ export default function App() {
       assumptions
     );
 
-    // 3. Preserve schedule-locked years for financeCost / repaymentOfBorrowings
+    // 3. Preserve schedule-locked years & protected user-entered inputs on other fields
     const guardedYears = updatedAllYears.map((y, idx) => {
       const orig = allYearsInputs[idx];
-      if (orig?.isScheduleLocked && (driver === 'financeCost' || driver === 'repaymentOfBorrowings')) {
+      if (!orig) return y;
+      if (orig.isScheduleLocked && (driver === 'financeCost' || driver === 'repaymentOfBorrowings')) {
         return orig;
       }
-      return y;
+      const preserved: YearDataInput = { ...y };
+      const checkFields: (keyof YearDataInput)[] = [
+        'salesRevenue',
+        'costOfSales',
+        'operatingExpenses',
+        'closingInventory',
+        'tradeReceivables',
+        'otherReceivables',
+        'otherCurrentAssets',
+        'tradePayables',
+        'otherPayables',
+        'dividendsPaid',
+        'financeCost',
+        'netProfit',
+        'repaymentOfBorrowings',
+        'fixedAssetsGross',
+        'longTermBorrowings',
+        'shortTermBorrowings',
+      ];
+      for (const f of checkFields) {
+        if (f !== driver && isTargetKeyProtected(buildProtectedDriverKey(orig.year, String(f)), protectedUserInputs, orig)) {
+          (preserved as unknown as Record<string, unknown>)[f] = orig[f];
+        }
+      }
+      return preserved;
     });
+
+    setProtectedUserInputs(prev =>
+      registerProtectedInput(prev, {
+        key: buildProtectedDriverKey(baseYear, driver),
+        year: baseYear,
+        statement: 'driver',
+        field: driver,
+        label: driver,
+        value: baseValue,
+        source: 'autofill_anchor',
+      })
+    );
 
     // 4. Update both historical inputs store and custom projected overrides
     setHistoricalYearsStore(prev => {
@@ -1332,6 +1683,35 @@ export default function App() {
       recomputedYear = deriveDependentFinancials(updatedDrivers, prevYearObj, assumptions, currentYearObj);
     }
 
+    // Protect existing user-entered fields on the same year so recalculating one driver never silently overwrites another protected input
+    const nextProtected = registerProtectedInput(protectedUserInputs, {
+      key: buildProtectedDriverKey(year, String(driver)),
+      year,
+      statement: 'driver',
+      field: String(driver),
+      label: String(driver),
+      value: val,
+      source: 'driver_entry',
+    });
+    const protectedFieldsCheck: (keyof YearDataInput)[] = [
+      'costOfSales',
+      'operatingExpenses',
+      'tradeReceivables',
+      'otherReceivables',
+      'otherCurrentAssets',
+      'tradePayables',
+      'otherPayables',
+      'dividendsPaid',
+      'fixedAssetsAdditions',
+      'financeCost',
+    ];
+    for (const pf of protectedFieldsCheck) {
+      if (pf !== driver && isTargetKeyProtected(buildProtectedDriverKey(year, String(pf)), nextProtected, currentYearObj)) {
+        (recomputedYear as unknown as Record<string, unknown>)[pf] = currentYearObj[pf];
+      }
+    }
+    setProtectedUserInputs(nextProtected);
+
     if (isLoanBalanceEdit) {
       const ovKey = driver === 'longTermBorrowings' ? 'bs_longTermBorrowings' : 'bs_shortTermBorrowings';
       setCellOverrides(prev => {
@@ -1389,6 +1769,18 @@ export default function App() {
         [year]: recomputedYear,
       }));
     }
+
+    appendChangeEvent({
+      action: 'edit',
+      statement: 'driver',
+      field: String(driver),
+      label: String(driver),
+      year,
+      previousValue: (currentYearObj as unknown as Record<string, number>)[String(driver)],
+      newValue: val,
+      autoCascadedCount: 0,
+      autoCascadedSummary: [],
+    });
   };
 
   const applyRepaymentScheduleToModel = useCallback(
@@ -2330,26 +2722,61 @@ export default function App() {
     setInputMode('automatic');
   };
 
-  // Handler: Direct inline editing of ANY statement cell value
+  // Handler: Direct inline editing of ANY statement cell value (with Protected Input Tracking & Interconnected Cascade)
   const handleUpdateStatementValue = (statement: string, field: string, year: number, val: number) => {
     const yearObj = allYearsInputs.find(y => y.year === year);
 
     // Custom statement item value edit (id passed as field when statement === 'custom' or field starts with 'custom_')
     if (statement === 'custom' || field.startsWith('custom_')) {
       const targetId = field;
-      setStatementConfig(prev =>
-        prev.map(item =>
-          item.id === targetId
-            ? {
-                ...item,
-                customValues: {
-                  ...(item.customValues || {}),
-                  [year]: item.sign === 'negative' ? Math.abs(val) : val,
-                },
-              }
-            : item
-        )
+      const targetItem = statementConfig.find(i => i.id === targetId);
+      const nextConfig = statementConfig.map(item =>
+        item.id === targetId
+          ? {
+              ...item,
+              customValues: {
+                ...(item.customValues || {}),
+                [year]: item.sign === 'negative' ? Math.abs(val) : val,
+              },
+            }
+          : item
       );
+      setStatementConfig(nextConfig);
+      const nextProt = registerProtectedInput(protectedUserInputs, {
+        key: buildProtectedCustomKey(targetId, year),
+        year,
+        statement: (targetItem?.statement || 'config') as ProtectedUserInputEntry['statement'],
+        field: targetId,
+        label: targetItem?.label || targetId,
+        value: val,
+        source: 'custom_item',
+      });
+      setProtectedUserInputs(nextProt);
+      if (autoCascadeEnabled) {
+        const cascade = applyAutomaticInterconnectedCascade({
+          allYearsInputs,
+          historicalYearsStore,
+          customProjectedOverrides,
+          assumptions,
+          cellOverrides,
+          statementConfig: nextConfig,
+          protectedUserInputs: nextProt,
+          editedStatement: 'custom',
+          editedField: targetId,
+          editedYear: year,
+        });
+        setCellOverrides(cascade.cellOverrides);
+        appendChangeEvent({
+          action: 'edit',
+          statement: targetItem?.statement || 'custom',
+          field: targetId,
+          label: targetItem?.label || targetId,
+          year,
+          newValue: val,
+          autoCascadedCount: cascade.cascadedSummary.length,
+          autoCascadedSummary: cascade.cascadedSummary,
+        });
+      }
       return;
     }
 
@@ -2398,8 +2825,41 @@ export default function App() {
     }
 
     const key = `${statement}_${field}`;
+    const cellProtKey = buildProtectedCellKey(statement, field, year);
+    const stmtDomain: ProtectedUserInputEntry['statement'] =
+      statement === 'bs'
+        ? 'balanceSheet'
+        : statement === 'cf'
+        ? 'cashFlow'
+        : statement === 'eq'
+        ? 'equity'
+        : statement === 'fa'
+        ? 'fixedAssets'
+        : 'income';
 
     if (targetField && yearObj) {
+      setProtectedUserInputs(prev => {
+        let next = registerProtectedInput(prev, {
+          key: buildProtectedDriverKey(year, String(targetField)),
+          year,
+          statement: 'driver',
+          field: String(targetField),
+          label: `${stmtDomain}: ${field}`,
+          value: val,
+          source: 'statement_cell',
+        });
+        next = registerProtectedInput(next, {
+          key: cellProtKey,
+          year,
+          statement: stmtDomain,
+          field,
+          label: `${stmtDomain}: ${field}`,
+          value: val,
+          source: 'statement_cell',
+        });
+        return next;
+      });
+
       if (targetField === 'longTermBorrowings' || targetField === 'shortTermBorrowings') {
         const yIdx = allYearsInputs.findIndex(y => y.year === year);
         const prevY = yIdx > 0 ? allYearsInputs[yIdx - 1] : null;
@@ -2447,13 +2907,53 @@ export default function App() {
     }
 
     // Derived / statement-only fields (costOfSales, operatingExpenses, depreciationExpense, interestIncome, taxExpense, subtotals, cf adjustments, working capital deltas, eq opening/OCI, bs cash override, etc.)
-    setCellOverrides(prev => ({
-      ...prev,
+    const nextProt = registerProtectedInput(protectedUserInputs, {
+      key: cellProtKey,
+      year,
+      statement: stmtDomain,
+      field,
+      label: `${stmtDomain}: ${field}`,
+      value: val,
+      source: 'statement_cell',
+    });
+    setProtectedUserInputs(nextProt);
+
+    const baseOverrides: StatementCellOverrides = {
+      ...cellOverrides,
       [key]: {
-        ...(prev[key] || {}),
+        ...(cellOverrides[key] || {}),
         [year]: val,
       },
-    }));
+    };
+
+    if (autoCascadeEnabled) {
+      const cascade = applyAutomaticInterconnectedCascade({
+        allYearsInputs,
+        historicalYearsStore,
+        customProjectedOverrides,
+        assumptions,
+        cellOverrides: baseOverrides,
+        statementConfig,
+        protectedUserInputs: nextProt,
+        editedStatement: statement,
+        editedField: field,
+        editedYear: year,
+      });
+      setCellOverrides(cascade.cellOverrides);
+      appendChangeEvent({
+        action: 'edit',
+        statement: stmtDomain,
+        field,
+        label: field,
+        year,
+        previousValue: cellOverrides[key]?.[year],
+        newValue: val,
+        autoCascadedCount: cascade.cascadedSummary.length,
+        autoCascadedSummary: cascade.cascadedSummary,
+      });
+    } else {
+      setCellOverrides(baseOverrides);
+    }
   };
 
   // Handler: Direct inline editing of Fixed Assets category cells
@@ -2464,13 +2964,54 @@ export default function App() {
     value: number
   ) => {
     const key = `fa_${categoryIndex}_${field}`;
-    setCellOverrides(prev => ({
-      ...prev,
+    const protKey = buildProtectedFAKey(year, categoryIndex, field);
+    const nextProt = registerProtectedInput(protectedUserInputs, {
+      key: protKey,
+      year,
+      statement: 'fixedAssets',
+      field: `${categoryIndex}_${field}`,
+      label: `FA Class ${categoryIndex + 1} (${field})`,
+      value,
+      source: 'fixed_asset_cell',
+    });
+    setProtectedUserInputs(nextProt);
+
+    const baseOverrides: StatementCellOverrides = {
+      ...cellOverrides,
       [key]: {
-        ...(prev[key] || {}),
+        ...(cellOverrides[key] || {}),
         [year]: value,
       },
-    }));
+    };
+
+    if (autoCascadeEnabled) {
+      const cascade = applyAutomaticInterconnectedCascade({
+        allYearsInputs,
+        historicalYearsStore,
+        customProjectedOverrides,
+        assumptions,
+        cellOverrides: baseOverrides,
+        statementConfig,
+        protectedUserInputs: nextProt,
+        editedStatement: 'fixedAssets',
+        editedField: `${categoryIndex}_${field}`,
+        editedYear: year,
+      });
+      setCellOverrides(cascade.cellOverrides);
+      appendChangeEvent({
+        action: 'edit',
+        statement: 'fixedAssets',
+        field: `${categoryIndex}_${field}`,
+        label: `Fixed Asset ${field}`,
+        year,
+        previousValue: cellOverrides[key]?.[year],
+        newValue: value,
+        autoCascadedCount: cascade.cascadedSummary.length,
+        autoCascadedSummary: cascade.cascadedSummary,
+      });
+    } else {
+      setCellOverrides(baseOverrides);
+    }
   };
 
   // Handler: Direct inline editing of ANY statement item label (syncs with statementConfig)
@@ -2505,9 +3046,65 @@ export default function App() {
     }
   };
 
-  // Handler: Update statementConfig and sync any customized labels into labelOverrides
+  // Handler: Update statementConfig, track omissions/additions, cascade unprotected pairs, and sync customized labels
   const handleUpdateStatementConfig = (nextConfig: StatementConfigItem[]) => {
+    const prevById = new Map(statementConfig.map(i => [i.id, i]));
+    let nextProt = { ...protectedUserInputs };
+    let changedVisItem: StatementConfigItem | null = null;
+    let changedAction: ReconciliationChangeEvent['action'] | null = null;
+
+    for (const item of nextConfig) {
+      const prevItem = prevById.get(item.id);
+      if (!prevItem) {
+        changedVisItem = item;
+        changedAction = 'add';
+      } else if (prevItem.isVisible !== item.isVisible) {
+        changedVisItem = item;
+        changedAction = item.isVisible ? 'restore' : 'omit';
+        if (!item.isVisible) {
+          nextProt = registerProtectedInput(nextProt, {
+            key: buildProtectedConfigKey(item.id),
+            statement: 'config',
+            field: item.id,
+            label: `Omitted: ${item.label}`,
+            value: false,
+            source: 'visibility_omission',
+          });
+        } else if (nextProt[buildProtectedConfigKey(item.id)]) {
+          const copy = { ...nextProt };
+          delete copy[buildProtectedConfigKey(item.id)];
+          nextProt = copy;
+        }
+      }
+    }
+
+    setProtectedUserInputs(nextProt);
     setStatementConfig(nextConfig);
+
+    if (autoCascadeEnabled && changedVisItem) {
+      const cascade = applyAutomaticInterconnectedCascade({
+        allYearsInputs,
+        historicalYearsStore,
+        customProjectedOverrides,
+        assumptions,
+        cellOverrides,
+        statementConfig: nextConfig,
+        protectedUserInputs: nextProt,
+        editedStatement: 'config',
+        editedField: changedVisItem.id,
+      });
+      setCellOverrides(cascade.cellOverrides);
+      appendChangeEvent({
+        action: changedAction || 'config_change',
+        statement: changedVisItem.statement,
+        field: changedVisItem.id,
+        label: changedVisItem.label,
+        newValue: changedVisItem.isVisible,
+        autoCascadedCount: cascade.cascadedSummary.length,
+        autoCascadedSummary: cascade.cascadedSummary,
+      });
+    }
+
     setLabelOverrides(prev => {
       const next = { ...prev };
       nextConfig.forEach(item => {
@@ -2614,6 +3211,15 @@ export default function App() {
     setCellOverrides({});
     setLabelOverrides({});
     setNoteEdits({});
+    setProtectedUserInputs(prev => {
+      const next: Record<string, ProtectedUserInputEntry> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (v.source !== 'statement_cell' && v.source !== 'fixed_asset_cell') {
+          next[k] = v;
+        }
+      }
+      return next;
+    });
     const defaultLabelMap = new Map(DEFAULT_STATEMENT_CONFIG_ITEMS.map(d => [d.id, d.label]));
     setStatementConfig(prev =>
       prev.map(item =>
@@ -2671,6 +3277,12 @@ export default function App() {
     setRectificationSnapshot(null);
     setLastAuditRunAt(null);
     setLastRectificationAppliedCount(null);
+    setProtectedUserInputs({});
+    setRecentChangeEvents([]);
+    setAiReconciliationResult(null);
+    setIsAIReconciling(false);
+    setAiReconciliationError(null);
+    setAiReconciliationSnapshot(null);
     const savedCfg = loadDefaultStatementConfig();
     setStatementConfig(savedCfg.items);
     setHasSavedDefaultConfig(savedCfg.hasSavedDefault);
@@ -2917,6 +3529,23 @@ export default function App() {
               aiExcelReportResult={aiExcelReportResult}
               onDismissAIExcelReport={() => setAiExcelReportResult(null)}
               onChangeFinancialYearEnd={handleChangeFinancialYearEnd}
+              detectedDiscrepancies={detectedDiscrepancies}
+              protectedUserInputs={protectedUserInputs}
+              recentChangeEvents={recentChangeEvents}
+              autoCascadeEnabled={autoCascadeEnabled}
+              onToggleAutoCascade={setAutoCascadeEnabled}
+              onToggleProtectedKey={handleToggleProtectedKey}
+              aiReconciliationResult={aiReconciliationResult}
+              isAIReconciling={isAIReconciling}
+              aiReconciliationError={aiReconciliationError}
+              onRunAIReconciliation={handleRunAIReconciliation}
+              onApproveAIProposal={handleApproveAIProposal}
+              onModifyAndApproveAIProposal={handleModifyAndApproveAIProposal}
+              onRejectAIProposal={handleRejectAIProposal}
+              onApproveAllSafeAIProposals={handleApproveAllSafeAIProposals}
+              onDismissAIReconciliation={() => setAiReconciliationResult(null)}
+              hasAIReconciliationSnapshot={Boolean(aiReconciliationSnapshot)}
+              onUndoAIReconciliation={handleUndoAIReconciliation}
             />
           )}
 
@@ -2985,6 +3614,23 @@ export default function App() {
               initialShowExcelUploadStudio={openExcelUploadStudio || isExcelStatementsApplied || parsedExcelWorkbook !== null}
               onOpenCompanyModal={() => setIsProfileModalOpen(true)}
               onJumpToStatements={() => setActiveTab('statements')}
+              detectedDiscrepancies={detectedDiscrepancies}
+              protectedUserInputs={protectedUserInputs}
+              recentChangeEvents={recentChangeEvents}
+              autoCascadeEnabled={autoCascadeEnabled}
+              onToggleAutoCascade={setAutoCascadeEnabled}
+              onToggleProtectedKey={handleToggleProtectedKey}
+              aiReconciliationResult={aiReconciliationResult}
+              isAIReconciling={isAIReconciling}
+              aiReconciliationError={aiReconciliationError}
+              onRunAIReconciliation={handleRunAIReconciliation}
+              onApproveAIProposal={handleApproveAIProposal}
+              onModifyAndApproveAIProposal={handleModifyAndApproveAIProposal}
+              onRejectAIProposal={handleRejectAIProposal}
+              onApproveAllSafeAIProposals={handleApproveAllSafeAIProposals}
+              onDismissAIReconciliation={() => setAiReconciliationResult(null)}
+              hasAIReconciliationSnapshot={Boolean(aiReconciliationSnapshot)}
+              onUndoAIReconciliation={handleUndoAIReconciliation}
             />
           )}
 
@@ -3036,6 +3682,23 @@ export default function App() {
               onInstantRectification={handleInstantRectification}
               onUndoLastRectification={handleUndoLastRectification}
               onOpenEntitySetup={() => setIsProfileModalOpen(true)}
+              detectedDiscrepancies={detectedDiscrepancies}
+              protectedUserInputs={protectedUserInputs}
+              recentChangeEvents={recentChangeEvents}
+              autoCascadeEnabled={autoCascadeEnabled}
+              onToggleAutoCascade={setAutoCascadeEnabled}
+              onToggleProtectedKey={handleToggleProtectedKey}
+              aiReconciliationResult={aiReconciliationResult}
+              isAIReconciling={isAIReconciling}
+              aiReconciliationError={aiReconciliationError}
+              onRunAIReconciliation={handleRunAIReconciliation}
+              onApproveAIProposal={handleApproveAIProposal}
+              onModifyAndApproveAIProposal={handleModifyAndApproveAIProposal}
+              onRejectAIProposal={handleRejectAIProposal}
+              onApproveAllSafeAIProposals={handleApproveAllSafeAIProposals}
+              onDismissAIReconciliation={() => setAiReconciliationResult(null)}
+              hasAIReconciliationSnapshot={Boolean(aiReconciliationSnapshot)}
+              onUndoAIReconciliation={handleUndoAIReconciliation}
             />
           )}
         </main>

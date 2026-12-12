@@ -14,15 +14,20 @@ import {
   Building2,
 } from 'lucide-react';
 import {
+  AIReconciliationSessionResult,
   CashFlowStatementYear,
   BalanceSheetYear,
   CompanyProfile,
+  DetectedModelDiscrepancy,
   FinancialValidationIssue,
   DebtServiceCoverageYear,
   ParsedRepaymentSchedule,
   CharteredAuditReport,
   LoanIntegrationReport,
+  ProtectedUserInputEntry,
+  ReconciliationChangeEvent,
 } from '../types/financial';
+import { AIReconciliationPanel } from './AIReconciliationPanel';
 
 function fmtAuditNum(val: number): string {
   if (Math.abs(val) < 0.005) return '0';
@@ -52,6 +57,23 @@ interface CashFlowReconciliationAuditProps {
   onInstantRectification?: (findingIds?: string[]) => void;
   onUndoLastRectification?: () => void;
   onOpenEntitySetup?: () => void;
+  detectedDiscrepancies?: DetectedModelDiscrepancy[];
+  protectedUserInputs?: Record<string, ProtectedUserInputEntry>;
+  recentChangeEvents?: ReconciliationChangeEvent[];
+  autoCascadeEnabled?: boolean;
+  onToggleAutoCascade?: (enabled: boolean) => void;
+  onToggleProtectedKey?: (key: string, isProtected: boolean) => void;
+  aiReconciliationResult?: AIReconciliationSessionResult | null;
+  isAIReconciling?: boolean;
+  aiReconciliationError?: string | null;
+  onRunAIReconciliation?: () => void;
+  onApproveAIProposal?: (proposalId: string) => void;
+  onModifyAndApproveAIProposal?: (proposalId: string, modifiedValue: number) => void;
+  onRejectAIProposal?: (proposalId: string) => void;
+  onApproveAllSafeAIProposals?: () => void;
+  onDismissAIReconciliation?: () => void;
+  hasAIReconciliationSnapshot?: boolean;
+  onUndoAIReconciliation?: () => void;
 }
 
 type AuditViewFilter = 'all' | 'auto' | 'manual' | 'passed';
@@ -74,6 +96,23 @@ export const CashFlowReconciliationAudit: React.FC<CashFlowReconciliationAuditPr
   onInstantRectification,
   onUndoLastRectification,
   onOpenEntitySetup,
+  detectedDiscrepancies = [],
+  protectedUserInputs = {},
+  recentChangeEvents = [],
+  autoCascadeEnabled = true,
+  onToggleAutoCascade,
+  onToggleProtectedKey,
+  aiReconciliationResult = null,
+  isAIReconciling = false,
+  aiReconciliationError = null,
+  onRunAIReconciliation,
+  onApproveAIProposal,
+  onModifyAndApproveAIProposal,
+  onRejectAIProposal,
+  onApproveAllSafeAIProposals,
+  onDismissAIReconciliation,
+  hasAIReconciliationSnapshot = false,
+  onUndoAIReconciliation,
 }) => {
   const reconciledCount = cashFlowYears.filter(cf => cf.reconciliationDifference === 0).length;
   const balancedBSCount = balanceSheetYears.filter(bs => Math.abs(bs.balanceCheck) <= 1).length;
@@ -138,6 +177,30 @@ export const CashFlowReconciliationAudit: React.FC<CashFlowReconciliationAuditPr
 
   return (
     <div className="space-y-6">
+      {/* AI Automatic Financial Statement Reconciliation & User-Input Protection Suite */}
+      {onRunAIReconciliation && (
+        <AIReconciliationPanel
+          companyProfile={companyProfile}
+          discrepancies={detectedDiscrepancies}
+          protectedUserInputs={protectedUserInputs}
+          recentChanges={recentChangeEvents}
+          autoCascadeEnabled={autoCascadeEnabled}
+          onToggleAutoCascade={onToggleAutoCascade || (() => {})}
+          onToggleProtectedKey={onToggleProtectedKey || (() => {})}
+          aiResult={aiReconciliationResult}
+          isAnalyzing={isAIReconciling}
+          aiError={aiReconciliationError}
+          onRunAIReconciliation={onRunAIReconciliation}
+          onApproveProposal={onApproveAIProposal || (() => {})}
+          onModifyAndApproveProposal={onModifyAndApproveAIProposal || (() => {})}
+          onRejectProposal={onRejectAIProposal || (() => {})}
+          onApproveAllSafeProposals={onApproveAllSafeAIProposals || (() => {})}
+          onDismissAIResult={onDismissAIReconciliation || (() => {})}
+          hasUndoSnapshot={hasAIReconciliationSnapshot}
+          onUndoLastReconciliation={onUndoAIReconciliation || (() => {})}
+        />
+      )}
+
       {/* Executive Chartered Accountancy Audit & Instant Rectification Console */}
       <div className="p-5 sm:p-6 bg-white/94 backdrop-blur-md border border-slate-200/90 rounded-2xl shadow-sm space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
