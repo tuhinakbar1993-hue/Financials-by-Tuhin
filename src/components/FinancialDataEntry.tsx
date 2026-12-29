@@ -54,6 +54,10 @@ import {
   normalizeFinancialYearEnd,
   formatFyStartDateCode,
   formatFyEndDateCode,
+  getPrimaryDriverDisplayForEntity,
+  normalizeOwnershipType,
+  getActivePartners,
+  getOwnershipTypeBlueprint,
 } from '../services/financialEngine';
 import { YearSelectorControl } from './YearSelectorControl';
 import { RepaymentScheduleStudio } from './RepaymentScheduleStudio';
@@ -175,6 +179,7 @@ interface FinancialDataEntryProps {
 export const FinancialDataEntry: React.FC<FinancialDataEntryProps> = ({
   yearsData,
   onUpdatePrimaryDriver,
+  onUpdateYearData,
   companyProfile,
   assumptions,
   onUpdateAssumptions,
@@ -356,63 +361,115 @@ export const FinancialDataEntry: React.FC<FinancialDataEntryProps> = ({
     return map;
   }, [yearsData, incomeStatements, balanceSheets, cashFlowStatements]);
 
-  // Primary Drivers definition
-  const primaryDriversConfig = [
-    {
-      id: 'salesRevenue',
-      number: 1,
-      title: 'Sales Revenue',
-      badge: 'Top-Line Driver',
-      description: 'Primary revenue engine driving turnover, receivables (DSO), cost calibration, and operational capacity.',
-      field: 'salesRevenue' as keyof YearDataInput,
-      color: 'emerald',
-    },
-    {
-      id: 'closingInventory',
-      number: 2,
-      title: 'Closing Inventory',
-      badge: 'Working Capital Driver',
-      description: 'Inventory holding level driving working capital requirements, DIO cycle, operating cash absorption, and current assets.',
-      field: 'closingInventory' as keyof YearDataInput,
-      color: 'teal',
-    },
-    {
-      id: 'financeCost',
-      number: 3,
-      title: 'Finance Cost',
-      badge: 'Debt Servicing Driver',
-      description: 'Financing charge & borrowing interest determining debt servicing cost, Profit Before Tax, and interest coverage ratios.',
-      field: 'financeCost' as keyof YearDataInput,
-      color: 'amber',
-    },
-    {
-      id: 'netProfit',
-      number: 4,
-      title: 'Net Profit After Tax',
-      badge: 'Bottom-Line & Equity Driver',
-      description: 'Net earnings after corporate tax driving retained earnings accretion, dividend payouts, and equity return (ROE).',
-      field: 'netProfit' as keyof YearDataInput,
-      color: 'sky',
-    },
-    {
-      id: 'repaymentOfBorrowings',
-      number: 5,
-      title: 'Repayment from Borrowings and Financing',
-      badge: 'Debt Amortization Driver',
-      description: 'Principal loan repayments directly liquidating long-term debt, lowering financing cash flow, and reducing liabilities.',
-      field: 'repaymentOfBorrowings' as keyof YearDataInput,
-      color: 'rose',
-    },
-    {
-      id: 'fixedAssetsGross',
-      number: 6,
-      title: 'Fixed Assets (Gross Asset Base)',
-      badge: 'Capital Asset Driver',
-      description: 'Capital asset base directly driving annual depreciation charges, capex additions/investing cash outflows, and PP&E balance.',
-      field: 'fixedAssetsGross' as keyof YearDataInput,
-      color: 'indigo',
-    },
-  ];
+  // Primary Drivers definition (dynamically tailored to Section 76.5 Entity Type)
+  const primaryDriversConfig = useMemo(() => {
+    const baseDrivers = [
+      {
+        id: 'salesRevenue',
+        number: 1,
+        title: 'Sales Revenue',
+        badge: 'Top-Line Driver',
+        description: 'Primary revenue engine driving turnover, receivables (DSO), cost calibration, and operational capacity.',
+        field: 'salesRevenue' as keyof YearDataInput,
+        color: 'emerald',
+      },
+      {
+        id: 'closingInventory',
+        number: 2,
+        title: 'Closing Inventory',
+        badge: 'Working Capital Driver',
+        description: 'Inventory holding level driving working capital requirements, DIO cycle, operating cash absorption, and current assets.',
+        field: 'closingInventory' as keyof YearDataInput,
+        color: 'teal',
+      },
+      {
+        id: 'financeCost',
+        number: 3,
+        title: 'Finance Cost',
+        badge: 'Debt Servicing Driver',
+        description: 'Financing charge & borrowing interest determining debt servicing cost, Profit Before Tax, and interest coverage ratios.',
+        field: 'financeCost' as keyof YearDataInput,
+        color: 'amber',
+      },
+      {
+        id: 'netProfit',
+        number: 4,
+        title: 'Net Profit After Tax',
+        badge: 'Bottom-Line & Equity Driver',
+        description: 'Net earnings after corporate tax driving retained earnings accretion, dividend payouts, and equity return (ROE).',
+        field: 'netProfit' as keyof YearDataInput,
+        color: 'sky',
+      },
+      {
+        id: 'repaymentOfBorrowings',
+        number: 5,
+        title: 'Repayment from Borrowings and Financing',
+        badge: 'Debt Amortization Driver',
+        description: 'Principal loan repayments directly liquidating long-term debt, lowering financing cash flow, and reducing liabilities.',
+        field: 'repaymentOfBorrowings' as keyof YearDataInput,
+        color: 'rose',
+      },
+      {
+        id: 'fixedAssetsGross',
+        number: 6,
+        title: 'Fixed Assets (Gross Asset Base)',
+        badge: 'Capital Asset Driver',
+        description: 'Capital asset base directly driving annual depreciation charges, capex additions/investing cash outflows, and PP&E balance.',
+        field: 'fixedAssetsGross' as keyof YearDataInput,
+        color: 'indigo',
+      },
+    ];
+    return baseDrivers.map(d => {
+      const entityMeta = getPrimaryDriverDisplayForEntity(
+        companyProfile.entityType,
+        d.field as PrimaryDriverKey,
+        { title: d.title, badge: d.badge, description: d.description },
+        companyProfile.ownershipType
+      );
+      return {
+        ...d,
+        title: entityMeta.title,
+        badge: entityMeta.badge,
+        description: entityMeta.description,
+        notApplicable: entityMeta.notApplicable,
+      };
+    });
+  }, [companyProfile.entityType, companyProfile.ownershipType]);
+
+  const activeOwnershipType = normalizeOwnershipType(companyProfile.ownershipType);
+  const ownershipBlueprint = getOwnershipTypeBlueprint(activeOwnershipType);
+  const activePartners = useMemo(
+    () => getActivePartners(companyProfile.partners),
+    [companyProfile.partners]
+  );
+
+  const handlePartnerContributionChange = (yearObj: YearDataInput, partnerId: string, val: number) => {
+    const cleanVal = Math.max(0, Number.isFinite(val) ? val : 0);
+    const nextContribMap: Record<string, number> = {
+      ...(yearObj.partnerCapitalContributions || {}),
+      [partnerId]: cleanVal,
+    };
+    const totalContrib = activePartners.reduce((s, p) => s + (nextContribMap[p.id] || 0), 0);
+    onUpdateYearData({
+      ...yearObj,
+      partnerCapitalContributions: nextContribMap,
+      financingProceedsShares: Math.round(totalContrib * 100) / 100,
+    });
+  };
+
+  const handlePartnerDrawingChange = (yearObj: YearDataInput, partnerId: string, val: number) => {
+    const cleanVal = Math.max(0, Number.isFinite(val) ? val : 0);
+    const nextDrawMap: Record<string, number> = {
+      ...(yearObj.partnerDrawings || {}),
+      [partnerId]: cleanVal,
+    };
+    const totalDrawings = activePartners.reduce((s, p) => s + (nextDrawMap[p.id] || 0), 0);
+    onUpdateYearData({
+      ...yearObj,
+      partnerDrawings: nextDrawMap,
+      dividendsPaid: Math.round(totalDrawings * 100) / 100,
+    });
+  };
 
   const handleDriverChange = (year: number, field: keyof YearDataInput, val: number) => {
     onUpdatePrimaryDriver(year, field, Math.max(0, val));
@@ -1264,17 +1321,25 @@ export const FinancialDataEntry: React.FC<FinancialDataEntryProps> = ({
                     const activeConfig = autoFillConfigs[driverKey];
 
                     return (
-                      <tr key={driver.id} className="hover:bg-slate-50/80 transition-colors">
+                      <tr key={driver.id} className={`transition-colors ${driver.notApplicable ? 'bg-slate-50/75 opacity-75 hover:bg-slate-100/70' : 'hover:bg-slate-50/80'}`}>
                         <td className="py-3 px-4 sticky left-0 bg-white/95 z-10 font-sans border-r border-slate-200">
                           <div className="space-y-1.5">
                             <div className="flex items-center justify-between gap-2">
                               <div className="flex items-center gap-2">
-                                <span className="w-5 h-5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 flex items-center justify-center text-[10px] font-bold shrink-0">
+                                <span className={`w-5 h-5 rounded-md border flex items-center justify-center text-[10px] font-bold shrink-0 ${
+                                  driver.notApplicable
+                                    ? 'bg-slate-100 border-slate-300 text-slate-500'
+                                    : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                }`}>
                                   {driver.number}
                                 </span>
-                                <div className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
+                                <div className="font-bold text-slate-900 text-xs flex items-center gap-1.5 flex-wrap">
                                   <span>{driver.title}</span>
-                                  <span className="text-[9px] font-normal text-emerald-800 bg-emerald-50 border border-emerald-200 px-1 py-0.5 rounded">
+                                  <span className={`text-[9px] font-normal px-1 py-0.5 rounded border ${
+                                    driver.notApplicable
+                                      ? 'text-slate-600 bg-slate-100 border-slate-300'
+                                      : 'text-emerald-800 bg-emerald-50 border-emerald-200'
+                                  }`}>
                                     {driver.badge}
                                   </span>
                                 </div>
@@ -1566,6 +1631,252 @@ export const FinancialDataEntry: React.FC<FinancialDataEntryProps> = ({
               </table>
             </div>
           </div>
+
+          {/* Ownership-Specific Capital & Equity Inputs (Proprietorship / Partnership / Public Limited Company) */}
+          {activeOwnershipType !== 'limited_company' && (
+            <div className="bg-white/92 backdrop-blur-md border border-sky-200/90 rounded-2xl overflow-hidden shadow-sm">
+              <div className="p-4 bg-sky-50/80 border-b border-sky-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 tracking-tight">
+                    {ownershipBlueprint.label} — Ownership-Specific Capital &amp; Equity Inputs
+                  </h3>
+                  <p className="text-[11px] text-slate-600 mt-0.5">
+                    {ownershipBlueprint.statutoryRef}
+                  </p>
+                </div>
+                <span className="text-[10px] font-semibold text-sky-900 bg-white border border-sky-200 px-2 py-0.5 rounded-md">
+                  Synced with Equity, Cash Flow &amp; Balance Sheet
+                </span>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs font-mono">
+                  <thead className="bg-slate-100/95 text-slate-700 border-b border-slate-200 text-[11px]">
+                    <tr>
+                      <th className="py-2.5 px-4 font-sans font-semibold sticky left-0 bg-slate-100/95 z-10 w-72 min-w-[280px] border-r border-slate-200 text-slate-900">
+                        Ownership-Specific Element
+                      </th>
+                      {yearsData.map(y => (
+                        <th key={`own-h-${y.year}`} className={`py-2.5 px-3 text-right min-w-[130px] ${y.isProjected ? 'text-sky-800' : 'text-slate-800'}`}>
+                          {y.year}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {activeOwnershipType === 'proprietorship' && (
+                      <>
+                        <tr className="hover:bg-slate-50/80">
+                          <td className="py-2.5 px-4 font-sans sticky left-0 bg-white z-10 border-r border-slate-200">
+                            <div className="font-semibold text-slate-900">Opening Owner&apos;s Capital</div>
+                            <div className="text-[10px] text-slate-500">Base proprietor capital account</div>
+                          </td>
+                          {yearsData.map(y => (
+                            <td key={`prop-cap-${y.year}`} className="py-2 px-2.5 text-right">
+                              <input
+                                type="number"
+                                step="any"
+                                value={y.shareCapital ?? 0}
+                                onChange={(e) => onUpdatePrimaryDriver(y.year, 'shareCapital', Number(e.target.value) || 0)}
+                                className="w-full bg-white border border-slate-300 rounded px-2 py-1 text-right text-slate-900 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                              />
+                            </td>
+                          ))}
+                        </tr>
+                        <tr className="hover:bg-slate-50/80">
+                          <td className="py-2.5 px-4 font-sans sticky left-0 bg-white z-10 border-r border-slate-200">
+                            <div className="font-semibold text-emerald-800">Additional Capital Introduced</div>
+                            <div className="text-[10px] text-slate-500">Fresh capital injected by owner</div>
+                          </td>
+                          {yearsData.map(y => (
+                            <td key={`prop-add-${y.year}`} className="py-2 px-2.5 text-right">
+                              <input
+                                type="number"
+                                step="any"
+                                value={y.financingProceedsShares ?? 0}
+                                onChange={(e) => onUpdatePrimaryDriver(y.year, 'financingProceedsShares', Math.max(0, Number(e.target.value) || 0))}
+                                className="w-full bg-white border border-emerald-300 rounded px-2 py-1 text-right text-emerald-900 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                              />
+                            </td>
+                          ))}
+                        </tr>
+                        <tr className="hover:bg-slate-50/80">
+                          <td className="py-2.5 px-4 font-sans sticky left-0 bg-white z-10 border-r border-slate-200">
+                            <div className="font-semibold text-rose-800">Owner&apos;s Drawings</div>
+                            <div className="text-[10px] text-slate-500">Personal withdrawals reducing retained profit</div>
+                          </td>
+                          {yearsData.map(y => (
+                            <td key={`prop-draw-${y.year}`} className="py-2 px-2.5 text-right">
+                              <input
+                                type="number"
+                                step="any"
+                                value={y.dividendsPaid ?? 0}
+                                onChange={(e) => onUpdatePrimaryDriver(y.year, 'dividendsPaid', Math.max(0, Number(e.target.value) || 0))}
+                                className="w-full bg-white border border-rose-300 rounded px-2 py-1 text-right text-rose-900 focus:outline-none focus:ring-1 focus:ring-rose-500"
+                              />
+                            </td>
+                          ))}
+                        </tr>
+                      </>
+                    )}
+
+                    {activeOwnershipType === 'partnership' && (
+                      <>
+                        {activePartners.map(partner => (
+                          <React.Fragment key={partner.id}>
+                            <tr className="bg-indigo-50/40 font-sans">
+                              <td colSpan={yearsData.length + 1} className="py-1.5 px-4 text-[11px] font-bold text-indigo-900">
+                                {partner.name} · Profit/Loss Share: {partner.profitSharePct}%
+                              </td>
+                            </tr>
+                            <tr className="hover:bg-slate-50/80">
+                              <td className="py-2 px-4 pl-7 font-sans sticky left-0 bg-white z-10 border-r border-slate-200 text-emerald-800">
+                                Capital Contribution — {partner.name}
+                              </td>
+                              {yearsData.map(y => (
+                                <td key={`pc-${partner.id}-${y.year}`} className="py-1.5 px-2.5 text-right">
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    value={y.partnerCapitalContributions?.[partner.id] ?? 0}
+                                    onChange={(e) => handlePartnerContributionChange(y, partner.id, Number(e.target.value))}
+                                    className="w-full bg-white border border-emerald-300 rounded px-2 py-1 text-right text-emerald-900 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                                  />
+                                </td>
+                              ))}
+                            </tr>
+                            <tr className="hover:bg-slate-50/80">
+                              <td className="py-2 px-4 pl-7 font-sans sticky left-0 bg-white z-10 border-r border-slate-200 text-rose-800">
+                                Drawings — {partner.name}
+                              </td>
+                              {yearsData.map(y => (
+                                <td key={`pd-${partner.id}-${y.year}`} className="py-1.5 px-2.5 text-right">
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    value={y.partnerDrawings?.[partner.id] ?? 0}
+                                    onChange={(e) => handlePartnerDrawingChange(y, partner.id, Number(e.target.value))}
+                                    className="w-full bg-white border border-rose-300 rounded px-2 py-1 text-right text-rose-900 focus:outline-none focus:ring-1 focus:ring-rose-500"
+                                  />
+                                </td>
+                              ))}
+                            </tr>
+                            <tr className="bg-slate-50/70">
+                              <td className="py-1.5 px-4 pl-7 font-sans sticky left-0 bg-slate-50 z-10 border-r border-slate-200 text-[11px] text-slate-600">
+                                Profit / (Loss) Share ({partner.profitSharePct}%) — {partner.name}
+                              </td>
+                              {yearsData.map((y, idx) => {
+                                const incNp = incomeStatements[idx]?.netProfit ?? y.netProfit;
+                                const share = Math.round(incNp * ((partner.profitSharePct || 0) / 100) * 100) / 100;
+                                return (
+                                  <td key={`ps-${partner.id}-${y.year}`} className={`py-1.5 px-3 text-right text-[11px] font-semibold ${share >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                                    {share.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                                  </td>
+                                );
+                              })}
+                            </tr>
+                          </React.Fragment>
+                        ))}
+                      </>
+                    )}
+
+                    {activeOwnershipType === 'public_limited_company' && (
+                      <>
+                        <tr className="hover:bg-slate-50/80">
+                          <td className="py-2.5 px-4 font-sans sticky left-0 bg-white z-10 border-r border-slate-200">
+                            <div className="font-semibold text-slate-900">Authorized Capital (Memo)</div>
+                            <div className="text-[10px] text-slate-500">Maximum registered share capital ceiling</div>
+                          </td>
+                          {yearsData.map(y => (
+                            <td key={`plc-auth-${y.year}`} className="py-2 px-2.5 text-right">
+                              <input
+                                type="number"
+                                step="any"
+                                value={y.authorizedCapital ?? 0}
+                                onChange={(e) => onUpdatePrimaryDriver(y.year, 'authorizedCapital', Math.max(0, Number(e.target.value) || 0))}
+                                className="w-full bg-white border border-slate-300 rounded px-2 py-1 text-right text-slate-900 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                              />
+                            </td>
+                          ))}
+                        </tr>
+                        <tr className="hover:bg-slate-50/80">
+                          <td className="py-2.5 px-4 font-sans sticky left-0 bg-white z-10 border-r border-slate-200">
+                            <div className="font-semibold text-slate-900">Issued Capital (Memo)</div>
+                            <div className="text-[10px] text-slate-500">Total share capital offered to investors</div>
+                          </td>
+                          {yearsData.map(y => (
+                            <td key={`plc-iss-${y.year}`} className="py-2 px-2.5 text-right">
+                              <input
+                                type="number"
+                                step="any"
+                                value={y.issuedCapital ?? 0}
+                                onChange={(e) => onUpdatePrimaryDriver(y.year, 'issuedCapital', Math.max(0, Number(e.target.value) || 0))}
+                                className="w-full bg-white border border-slate-300 rounded px-2 py-1 text-right text-slate-900 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                              />
+                            </td>
+                          ))}
+                        </tr>
+                        <tr className="hover:bg-slate-50/80">
+                          <td className="py-2.5 px-4 font-sans sticky left-0 bg-white z-10 border-r border-slate-200">
+                            <div className="font-semibold text-emerald-800">Paid-up Capital</div>
+                            <div className="text-[10px] text-slate-500">Synced with Balance Sheet Share Capital</div>
+                          </td>
+                          {yearsData.map(y => (
+                            <td key={`plc-paid-${y.year}`} className="py-2 px-2.5 text-right">
+                              <input
+                                type="number"
+                                step="any"
+                                value={y.paidUpCapital ?? y.shareCapital ?? 0}
+                                onChange={(e) => {
+                                  const v = Math.max(0, Number(e.target.value) || 0);
+                                  onUpdateYearData({ ...y, paidUpCapital: v, shareCapital: v });
+                                }}
+                                className="w-full bg-white border border-emerald-300 rounded px-2 py-1 text-right text-emerald-900 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                              />
+                            </td>
+                          ))}
+                        </tr>
+                        <tr className="hover:bg-slate-50/80">
+                          <td className="py-2.5 px-4 font-sans sticky left-0 bg-white z-10 border-r border-slate-200">
+                            <div className="font-semibold text-indigo-800">Share Premium</div>
+                            <div className="text-[10px] text-slate-500">Excess over par value on share issuance</div>
+                          </td>
+                          {yearsData.map(y => (
+                            <td key={`plc-prem-${y.year}`} className="py-2 px-2.5 text-right">
+                              <input
+                                type="number"
+                                step="any"
+                                value={y.sharePremium ?? 0}
+                                onChange={(e) => onUpdatePrimaryDriver(y.year, 'sharePremium', Math.max(0, Number(e.target.value) || 0))}
+                                className="w-full bg-white border border-indigo-300 rounded px-2 py-1 text-right text-indigo-900 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                              />
+                            </td>
+                          ))}
+                        </tr>
+                        <tr className="hover:bg-slate-50/80">
+                          <td className="py-2.5 px-4 font-sans sticky left-0 bg-white z-10 border-r border-slate-200">
+                            <div className="font-semibold text-rose-800">Dividends Declared / Paid</div>
+                            <div className="text-[10px] text-slate-500">Distributions to PLC shareholders</div>
+                          </td>
+                          {yearsData.map(y => (
+                            <td key={`plc-div-${y.year}`} className="py-2 px-2.5 text-right">
+                              <input
+                                type="number"
+                                step="any"
+                                value={y.dividendsPaid ?? 0}
+                                onChange={(e) => onUpdatePrimaryDriver(y.year, 'dividendsPaid', Math.max(0, Number(e.target.value) || 0))}
+                                className="w-full bg-white border border-rose-300 rounded px-2 py-1 text-right text-rose-900 focus:outline-none focus:ring-1 focus:ring-rose-500"
+                              />
+                            </td>
+                          ))}
+                        </tr>
+                      </>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
 
           {/* Section 2: Automatically Derived & Interconnected Financial Metrics (Locked / Calculated) */}
           <div className="bg-white/92 backdrop-blur-md border border-slate-200/90 rounded-2xl overflow-hidden shadow-sm">

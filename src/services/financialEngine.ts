@@ -11,6 +11,8 @@ import {
   ProjectionAssumptions,
   StatementConfigItem,
   EntityType,
+  OwnershipType,
+  PartnerAccountConfig,
   PrimaryDriverKey,
   DriverAutoFillConfig,
   AutoFillConfigs,
@@ -311,6 +313,7 @@ export const INITIAL_COMPANY_PROFILE: CompanyProfile = {
   reportingCurrency: '$',
   reportingUnit: 'Thousands',
   entityType: 'manufacturing',
+  ownershipType: 'limited_company',
   accountingFramework: 'IFRS',
   financialYearEnd: 'December 31',
   auditorName: 'Rahman Rahman Huq & Co. (Chartered Accountants)',
@@ -346,6 +349,7 @@ export function createCleanCaseCompanyProfile(currentFyEnd?: string): CompanyPro
     reportingCurrency: '$',
     reportingUnit: 'Thousands',
     entityType: 'manufacturing',
+    ownershipType: 'limited_company',
     accountingFramework: 'IFRS',
     financialYearEnd: normalizeFinancialYearEnd(currentFyEnd),
     auditorName: '',
@@ -4432,6 +4436,1227 @@ export const COMPANY_TYPE_TEMPLATES: Record<EntityType, { title: string; desc: s
     financingCustomLines: ['Donor Capital Endowment Contributions', 'Institutional Soft Loans'],
   },
 };
+
+// ---------------- SECTION 76.5 DYNAMIC ENTITY-TYPE STATEMENT BLUEPRINTS ---------------- //
+export interface EntityCustomElementSpec {
+  slug: string;
+  statement: StatementConfigItem['statement'];
+  section: string;
+  label: string;
+  sign: 'positive' | 'negative';
+}
+
+export interface EntityDriverDisplayOverride {
+  title?: string;
+  badge?: string;
+  description?: string;
+  notApplicable?: boolean;
+}
+
+export interface EntityStatementTitleSet {
+  income: { title: string; subtitle: string };
+  balanceSheet: { title: string; subtitle: string };
+  cashFlow: { title: string; subtitle: string };
+  equity: { title: string; subtitle: string };
+  fixedAssets: { title: string; subtitle: string };
+}
+
+export interface EntityStatementBlueprint {
+  entityType: EntityType;
+  classification: string;
+  statementTitles: EntityStatementTitleSet;
+  hiddenConfigIds: string[];
+  labelOverridesByConfigId: Record<string, string>;
+  entityCustomItems: EntityCustomElementSpec[];
+  primaryDriverOverrides: Partial<Record<PrimaryDriverKey, EntityDriverDisplayOverride>>;
+}
+
+export const DEFAULT_ENTITY_STATEMENT_TITLES: EntityStatementTitleSet = {
+  income: {
+    title: 'Statement of Comprehensive Income (Profit & Loss)',
+    subtitle: 'Operating revenues, cost of sales, operating margins, finance costs, and net earnings',
+  },
+  balanceSheet: {
+    title: 'Statement of Financial Position (Balance Sheet)',
+    subtitle: 'Assets, liabilities, and shareholders equity solvency schedule',
+  },
+  cashFlow: {
+    title: 'Statement of Cash Flows (Indirect Method)',
+    subtitle: 'Comprehensive cash flow movements from Operating, Investing, and Financing activities',
+  },
+  equity: {
+    title: 'Statement of Changes in Equity',
+    subtitle: 'Share capital movements, retained earnings rollforward, and closing shareholders equity',
+  },
+  fixedAssets: {
+    title: 'Schedule of Fixed Assets (Property, Plant & Equipment)',
+    subtitle: 'Asset classes, capital additions, disposals, depreciation, and carrying net book values',
+  },
+};
+
+export const ENTITY_TYPE_STATEMENT_BLUEPRINTS: Record<EntityType, EntityStatementBlueprint> = {
+  manufacturing: {
+    entityType: 'manufacturing',
+    classification: 'Industrial & Manufacturing',
+    statementTitles: DEFAULT_ENTITY_STATEMENT_TITLES,
+    hiddenConfigIds: [],
+    labelOverridesByConfigId: {},
+    entityCustomItems: [],
+    primaryDriverOverrides: {},
+  },
+
+  trading: {
+    entityType: 'trading',
+    classification: 'Wholesale & Retail Trading',
+    statementTitles: {
+      income: {
+        title: 'Statement of Comprehensive Income (Trading Profit & Loss)',
+        subtitle: 'Merchandise sales, cost of goods sold, trading gross margin, and net profit',
+      },
+      balanceSheet: {
+        title: 'Statement of Financial Position (Balance Sheet)',
+        subtitle: 'Merchandise inventories, trade debtors, working capital facilities, and equity',
+      },
+      cashFlow: {
+        title: 'Statement of Cash Flows (Indirect Method)',
+        subtitle: 'Operating cash conversion across merchandise inventory, receivables, and mercantile financing',
+      },
+      equity: {
+        title: 'Statement of Changes in Equity',
+        subtitle: 'Capital movements, retained earnings rollforward, and distributions',
+      },
+      fixedAssets: {
+        title: 'Schedule of Fixed Assets (Retail, Warehouse & Logistics)',
+        subtitle: 'Warehouses, store fixtures, delivery fleet, POS & ERP equipment',
+      },
+    },
+    hiddenConfigIds: [],
+    labelOverridesByConfigId: {
+      inc_revenue: 'Merchandise Sales Revenue / Turnover',
+      inc_costOfSales: 'Cost of Goods Sold (Merchandise Purchases)',
+      inc_operatingExpenses: 'Selling, Distribution & Administrative Expenses',
+      bs_closingInventory: 'Merchandise Inventory (Finished Goods)',
+      bs_tradeReceivables: 'Trade Debtors & Mercantile Receivables',
+      bs_tradePayables: 'Trade Creditors & Supplier Payables',
+      bs_shortTermBorrowings: 'Short-Term Working Capital & OD Facilities',
+      cf_wc_inventory: '(Increase) / Decrease in Merchandise Inventory',
+      fa_land_buildings: 'Warehouses & Retail Showrooms',
+      fa_plant_machinery: 'Store Fixtures, Racking & Handling Equipment',
+      fa_office_equipment: 'Office Equipment & POS Systems',
+      fa_motor_vehicles: 'Delivery Fleet & Commercial Vehicles',
+      fa_computer_it: 'Computer, ERP & Barcoding Systems',
+    },
+    entityCustomItems: [
+      { slug: 'cf_op_inv_velocity', statement: 'cashFlow', section: 'Operating Activities', label: 'Merchandise Inventory Velocity Adjustment', sign: 'positive' },
+      { slug: 'cf_op_trade_rebate', statement: 'cashFlow', section: 'Operating Activities', label: 'Supplier Trade Rebate Adjustments', sign: 'positive' },
+      { slug: 'cf_fin_comm_paper', statement: 'cashFlow', section: 'Financing Activities', label: 'Short-Term Commercial Paper', sign: 'positive' },
+      { slug: 'cf_fin_revolving_wc', statement: 'cashFlow', section: 'Financing Activities', label: 'Revolving Working Capital Lines', sign: 'positive' },
+    ],
+    primaryDriverOverrides: {
+      salesRevenue: {
+        title: 'Merchandise Sales Revenue',
+        badge: 'Trading Turnover',
+        description: 'Net wholesale & retail sales turnover driving trade debtors, COGS, and gross trading margin.',
+      },
+      closingInventory: {
+        title: 'Merchandise Inventory',
+        badge: 'Stock Turnover Driver',
+        description: 'Closing goods held for resale driving DIO velocity, working capital needs, and current assets.',
+      },
+    },
+  },
+
+  service: {
+    entityType: 'service',
+    classification: 'Professional & Technical Services',
+    statementTitles: {
+      income: {
+        title: 'Statement of Comprehensive Income (Service Revenue & Earnings)',
+        subtitle: 'Fee & contract revenue, direct delivery costs, personnel expenses, and net profit',
+      },
+      balanceSheet: {
+        title: 'Statement of Financial Position (Balance Sheet)',
+        subtitle: 'Client receivables, contract assets, office equipment, deferred revenue, and equity',
+      },
+      cashFlow: {
+        title: 'Statement of Cash Flows (Indirect Method)',
+        subtitle: 'Operating cash flows from service billings, receivables collection, and partner financing',
+      },
+      equity: {
+        title: 'Statement of Changes in Equity / Partners Capital',
+        subtitle: 'Capital contributions, retained earnings rollforward, and drawings / distributions',
+      },
+      fixedAssets: {
+        title: 'Schedule of Fixed Assets (Office & IT Infrastructure)',
+        subtitle: 'Office premises, fixtures, corporate vehicles, and IT systems',
+      },
+    },
+    hiddenConfigIds: ['bs_closingInventory', 'cf_wc_inventory', 'fa_plant_machinery'],
+    labelOverridesByConfigId: {
+      inc_revenue: 'Service Fee & Consulting Revenue',
+      inc_costOfSales: 'Direct Service Delivery Costs',
+      inc_operatingExpenses: 'Personnel, Office & Administrative Expenses',
+      bs_tradeReceivables: 'Client & Billed Service Receivables',
+      bs_otherReceivables: 'Unbilled WIP, Advances & Prepayments',
+      bs_otherPayables: 'Deferred Service Revenue & Accrued Expenses',
+      eq_shareCapitalIssued: 'Share / Partner Capital Contributions',
+      eq_dividendsPaid: 'Dividends Paid / Partner Drawings',
+      fa_land_buildings: 'Office Premises & Leasehold Improvements',
+      fa_office_equipment: 'Office Furniture & Equipment',
+      fa_motor_vehicles: 'Corporate Vehicles',
+      fa_computer_it: 'Servers, Workstations & IT Infrastructure',
+    },
+    entityCustomItems: [
+      { slug: 'bs_ca_unbilled_wip', statement: 'balanceSheet', section: 'Current Assets', label: 'Unbilled Work-in-Progress (Contract Assets)', sign: 'positive' },
+      { slug: 'bs_cl_deferred_rev', statement: 'balanceSheet', section: 'Current Liabilities', label: 'Deferred Service Revenue (Contract Liabilities)', sign: 'positive' },
+      { slug: 'cf_op_unbilled_wip', statement: 'cashFlow', section: 'Operating Activities', label: 'Unbilled Work-in-Progress (Services)', sign: 'positive' },
+      { slug: 'cf_op_deferred_rev', statement: 'cashFlow', section: 'Operating Activities', label: 'Deferred Service Revenue Changes', sign: 'positive' },
+      { slug: 'cf_fin_partner_cap', statement: 'cashFlow', section: 'Financing Activities', label: 'Partner Capital Contributions', sign: 'positive' },
+      { slug: 'cf_fin_retained_dist', statement: 'cashFlow', section: 'Financing Activities', label: 'Retained Earnings Distribution', sign: 'negative' },
+    ],
+    primaryDriverOverrides: {
+      salesRevenue: {
+        title: 'Service Fee & Contract Revenue',
+        badge: 'Fee Billing Driver',
+        description: 'Professional, technical, or consulting billings driving client receivables and operating margins.',
+      },
+      closingInventory: {
+        title: 'Closing Inventory (N/A for Services)',
+        badge: 'Not Applicable',
+        description: 'Pure service entities normally hold zero manufacturing inventory (hidden on statements).',
+        notApplicable: true,
+      },
+    },
+  },
+
+  banking_conventional: {
+    entityType: 'banking_conventional',
+    classification: 'Commercial Banking (Conventional)',
+    statementTitles: {
+      income: {
+        title: 'Statement of Profit or Loss (Commercial Banking)',
+        subtitle: 'Interest & fee income, interest paid on deposits, provisioning, and net profit after tax',
+      },
+      balanceSheet: {
+        title: 'Balance Sheet (Commercial Bank Financial Position)',
+        subtitle: 'Central bank balances, loans & advances, customer deposits, borrowings, and regulatory capital',
+      },
+      cashFlow: {
+        title: 'Statement of Cash Flows (Banking Operations)',
+        subtitle: 'Cash flows from lending, customer deposits, CRR adjustments, and Tier-II capital instruments',
+      },
+      equity: {
+        title: 'Statement of Changes in Shareholders Equity & Statutory Reserves',
+        subtitle: 'Paid-up capital, statutory reserves, retained earnings, and dividend distributions',
+      },
+      fixedAssets: {
+        title: 'Schedule of Fixed Assets (Branch Premises & Core Banking)',
+        subtitle: 'Head office, branch premises, ATMs/vaults, executive vehicles, and core banking IT',
+      },
+    },
+    hiddenConfigIds: ['bs_closingInventory', 'cf_wc_inventory', 'fa_plant_machinery'],
+    labelOverridesByConfigId: {
+      inc_revenue: 'Interest Income on Loans & Advances',
+      inc_costOfSales: 'Interest Expense on Deposits & Borrowings',
+      inc_operatingExpenses: 'Operating, Branch & Provisioning Expenses',
+      inc_interestIncome: 'Investment, Treasury & Commission Income',
+      inc_financeCost: 'Cost of Subordinated Debt & Interbank Repo',
+      bs_cashAndEquivalents: 'Cash in Hand & Balance with Central Bank (CRR)',
+      bs_tradeReceivables: 'Loans and Advances to Customers',
+      bs_otherReceivables: 'Interbank Placements & Prepayments',
+      bs_otherCurrentAssets: 'Investment Securities & Treasury Bills',
+      bs_tradePayables: 'Customer Deposits & Other Accounts',
+      bs_otherPayables: 'Accrued Interest & Other Liabilities',
+      bs_shortTermBorrowings: 'Borrowings from Banks, FIs & Call Money',
+      bs_longTermBorrowings: 'Subordinated Tier-II Bonds & Term Debt',
+      bs_reserves: 'Statutory & Revaluation Reserves',
+      cf_wc_receivables: 'Net (Increase) / Decrease in Loans & Advances',
+      cf_wc_payables: 'Net Increase / (Decrease) in Customer Deposits',
+      cf_wc_other_rec: '(Increase) / Decrease in Interbank Placements',
+      cf_wc_other_pay: 'Increase / (Decrease) in Other Banking Liabilities',
+      eq_openingReserves: 'Opening Statutory & Capital Reserves',
+      fa_land_buildings: 'Head Office & Branch Premises',
+      fa_office_equipment: 'Vaults, ATMs & Branch Fixtures',
+      fa_motor_vehicles: 'Armored & Executive Vehicles',
+      fa_computer_it: 'Core Banking IT & Network Systems',
+    },
+    entityCustomItems: [
+      { slug: 'inc_fee_commission', statement: 'income', section: 'Revenue & Gross Margin', label: 'Commission, Exchange & Brokerage Income', sign: 'positive' },
+      { slug: 'inc_loan_loss_prov', statement: 'income', section: 'Operating Expenses', label: 'Provision for Loans & Advances (Impairment)', sign: 'negative' },
+      { slug: 'bs_ca_statutory_crr', statement: 'balanceSheet', section: 'Current Assets', label: 'Statutory Cash Reserve (CRR) with Central Bank', sign: 'positive' },
+      { slug: 'bs_ncl_tier2_debt', statement: 'balanceSheet', section: 'Non-Current Liabilities', label: 'Subordinated Tier-II Debt Instruments', sign: 'positive' },
+      { slug: 'cf_op_loans_adv', statement: 'cashFlow', section: 'Operating Activities', label: 'Net (Increase)/Decrease in Loans and Advances to Customers', sign: 'positive' },
+      { slug: 'cf_op_deposits', statement: 'cashFlow', section: 'Operating Activities', label: 'Net Increase/(Decrease) in Customer Deposit Liabilities', sign: 'positive' },
+      { slug: 'cf_op_crr', statement: 'cashFlow', section: 'Operating Activities', label: 'Statutory Cash Reserve Ratio (CRR) Adjustments with Central Bank', sign: 'positive' },
+      { slug: 'cf_fin_tier2', statement: 'cashFlow', section: 'Financing Activities', label: 'Subordinated Tier-II Debt Instruments', sign: 'positive' },
+      { slug: 'cf_fin_perp_bond', statement: 'cashFlow', section: 'Financing Activities', label: 'Perpetual Bond Financing', sign: 'positive' },
+      { slug: 'eq_statutory_transfer', statement: 'equity', section: 'Reserves & OCI', label: 'Transfer to Statutory Reserve', sign: 'positive' },
+    ],
+    primaryDriverOverrides: {
+      salesRevenue: {
+        title: 'Interest & Banking Income',
+        badge: 'Core Banking Income',
+        description: 'Interest income on loans & advances plus commission and treasury income.',
+      },
+      closingInventory: {
+        title: 'Inventory (N/A for Banking)',
+        badge: 'Not Applicable',
+        description: 'Commercial banks do not carry physical manufacturing inventory (hidden on statements).',
+        notApplicable: true,
+      },
+      financeCost: {
+        title: 'Cost of Funds / Subordinated Debt',
+        badge: 'Funding Cost',
+        description: 'Interest paid on interbank borrowings, repo, and subordinated capital instruments.',
+      },
+      repaymentOfBorrowings: {
+        title: 'Repayment of Interbank / Tier-II Debt',
+        badge: 'Debt Retirement',
+        description: 'Principal redemption of interbank term facilities and subordinated bonds.',
+      },
+    },
+  },
+
+  banking_islamic: {
+    entityType: 'banking_islamic',
+    classification: 'Islamic & Shariah Compliant Banking',
+    statementTitles: {
+      income: {
+        title: 'Statement of Profit or Loss (Islamic Shariah Banking)',
+        subtitle: 'Investment income (Murabaha/Ijarah/Musharaka), profit paid on Mudaraba deposits, and net profit',
+      },
+      balanceSheet: {
+        title: 'Balance Sheet (Islamic Bank Financial Position)',
+        subtitle: 'Shariah-compliant financing assets, Mudaraba/Al-Wadiah deposits, Sukuk, and regulatory equity',
+      },
+      cashFlow: {
+        title: 'Statement of Cash Flows (Islamic Banking Operations)',
+        subtitle: 'Movements in Murabaha/Ijarah financing, Mudaraba deposits, Zakat/Qard Hasan, and Sukuk',
+      },
+      equity: {
+        title: 'Statement of Changes in Shareholders Equity & Statutory Reserves',
+        subtitle: 'Paid-up capital, statutory reserves, retained earnings, and Zakat appropriations',
+      },
+      fixedAssets: {
+        title: 'Schedule of Fixed Assets (Branch Premises & Islamic Banking IT)',
+        subtitle: 'Head office, branch premises, ATMs/vaults, vehicles, and Shariah-compliant core banking IT',
+      },
+    },
+    hiddenConfigIds: ['bs_closingInventory', 'cf_wc_inventory', 'fa_plant_machinery'],
+    labelOverridesByConfigId: {
+      inc_revenue: 'Investment Income (Murabaha, Ijarah & Musharaka)',
+      inc_costOfSales: 'Profit Paid on Mudaraba Deposits & Borrowings',
+      inc_operatingExpenses: 'Operating, Branch & Shariah Provisioning Expenses',
+      inc_interestIncome: 'Shariah Investment & Fee / Commission Income',
+      inc_financeCost: 'Profit Paid on Sukuk & Mudaraba Placement',
+      bs_cashAndEquivalents: 'Cash in Hand & Balance with Central Bank (CRR)',
+      bs_tradeReceivables: 'Investments & Financing (Murabaha, Ijarah, Musharaka)',
+      bs_otherReceivables: 'Placement with Islamic Banks & Prepayments',
+      bs_otherCurrentAssets: 'Shariah-Compliant Sukuk & Islamic Securities',
+      bs_tradePayables: 'Mudaraba & Al-Wadiah Customer Deposits',
+      bs_otherPayables: 'Profit Payable, Zakat Fund & Other Liabilities',
+      bs_shortTermBorrowings: 'Placements from Islamic Banks & FIs',
+      bs_longTermBorrowings: 'Sukuk & Subordinated Mudaraba Capital',
+      bs_reserves: 'Statutory & Profit Equalization Reserves',
+      cf_wc_receivables: 'Movement in Islamic Financing & Investment Assets',
+      cf_wc_payables: 'Movement in Mudaraba & Al-Wadiah Deposits',
+      cf_finance: 'Profit Distribution / Sukuk Cost Adjustment',
+      cf_finance_paid: 'Profit Paid on Deposits & Sukuk',
+      cf_interest_inc: 'Shariah Investment & Fee Income',
+      cf_interest_rec: 'Investment Profit Received',
+      eq_openingReserves: 'Opening Statutory & Profit Equalization Reserves',
+      fa_land_buildings: 'Head Office & Branch Premises',
+      fa_office_equipment: 'Vaults, ATMs & Shariah Branch Fixtures',
+      fa_motor_vehicles: 'Bank Vehicles & Fleet',
+      fa_computer_it: 'Core Islamic Banking IT & Systems',
+    },
+    entityCustomItems: [
+      { slug: 'inc_shariah_fee', statement: 'income', section: 'Revenue & Gross Margin', label: 'Commission, Exchange & Shariah Service Fees', sign: 'positive' },
+      { slug: 'inc_zakat_contrib', statement: 'income', section: 'Operating Expenses', label: 'Zakat & Qard Hasan Provision', sign: 'negative' },
+      { slug: 'bs_ca_qard_hasan', statement: 'balanceSheet', section: 'Current Assets', label: 'Qard Hasan & Benevolent Financing Assets', sign: 'positive' },
+      { slug: 'bs_ncl_sukuk', statement: 'balanceSheet', section: 'Non-Current Liabilities', label: 'Sukuk & Tier-I Mudaraba Capital Certificates', sign: 'positive' },
+      { slug: 'cf_op_murabaha', statement: 'cashFlow', section: 'Operating Activities', label: 'Movement in Murabaha & Ijarah Financing Assets', sign: 'positive' },
+      { slug: 'cf_op_mudaraba', statement: 'cashFlow', section: 'Operating Activities', label: 'Movement in Mudaraba & Musharaka Investment Accounts', sign: 'positive' },
+      { slug: 'cf_op_zakat', statement: 'cashFlow', section: 'Operating Activities', label: 'Zakat & Qard Hasan Disbursements', sign: 'negative' },
+      { slug: 'cf_fin_sukuk', statement: 'cashFlow', section: 'Financing Activities', label: 'Sukuk Issuance Proceeds', sign: 'positive' },
+      { slug: 'cf_fin_tier1_mudaraba', statement: 'cashFlow', section: 'Financing Activities', label: 'Tier-I Mudaraba Capital Certificates', sign: 'positive' },
+      { slug: 'eq_stat_reserve', statement: 'equity', section: 'Reserves & OCI', label: 'Transfer to Statutory & Equalization Reserve', sign: 'positive' },
+    ],
+    primaryDriverOverrides: {
+      salesRevenue: {
+        title: 'Islamic Investment Income',
+        badge: 'Shariah Income',
+        description: 'Murabaha, Ijarah, Musharaka, and Mudaraba investment income driving core bank earnings.',
+      },
+      closingInventory: {
+        title: 'Inventory (N/A for Islamic Bank)',
+        badge: 'Not Applicable',
+        description: 'Islamic banks hold financing contracts instead of manufacturing inventory (hidden on statements).',
+        notApplicable: true,
+      },
+      financeCost: {
+        title: 'Profit Paid on Sukuk / Placements',
+        badge: 'Profit Sharing Cost',
+        description: 'Profit distributions on Sukuk and subordinated Mudaraba instruments (zero riba).',
+      },
+      repaymentOfBorrowings: {
+        title: 'Redemption of Sukuk & Financing',
+        badge: 'Capital Redemption',
+        description: 'Scheduled principal redemptions of Sukuk and institutional Islamic placements.',
+      },
+    },
+  },
+
+  nbfi: {
+    entityType: 'nbfi',
+    classification: 'Non-Bank Financial Institution (NBFI)',
+    statementTitles: {
+      income: {
+        title: 'Statement of Profit or Loss (NBFI & Leasing)',
+        subtitle: 'Lease & credit income, cost of funds, operating costs, credit allowances, and net profit',
+      },
+      balanceSheet: {
+        title: 'Statement of Financial Position (NBFI)',
+        subtitle: 'Lease receivables, loan portfolio, term deposits, institutional borrowings, and equity',
+      },
+      cashFlow: {
+        title: 'Statement of Cash Flows (Indirect Method)',
+        subtitle: 'Cash flows from lease disbursements, credit collections, and securitized debt financing',
+      },
+      equity: {
+        title: 'Statement of Changes in Equity & Statutory Reserves',
+        subtitle: 'Paid-up capital, statutory reserves, retained earnings, and dividends',
+      },
+      fixedAssets: {
+        title: 'Schedule of Fixed Assets (Premises & Leased Assets)',
+        subtitle: 'Corporate offices, branch fixtures, fleet vehicles, and lending IT systems',
+      },
+    },
+    hiddenConfigIds: ['bs_closingInventory', 'cf_wc_inventory', 'fa_plant_machinery'],
+    labelOverridesByConfigId: {
+      inc_revenue: 'Lease, Loan & Credit Income',
+      inc_costOfSales: 'Cost of Funds (Interest on Deposits & Borrowings)',
+      inc_operatingExpenses: 'Operating, Administrative & Credit Loss Expenses',
+      bs_tradeReceivables: 'Lease Receivables & Financing Portfolio',
+      bs_otherReceivables: 'Accrued Income, Advances & Deposits',
+      bs_tradePayables: 'Term Deposits & Client Credit Balances',
+      bs_longTermBorrowings: 'Institutional Term Borrowings & Securitized Debt',
+      bs_reserves: 'Statutory & Credit Loss Reserves',
+      cf_wc_receivables: '(Increase) / Decrease in Lease & Loan Portfolio',
+      cf_wc_payables: 'Increase / (Decrease) in Term Deposits',
+      fa_land_buildings: 'Corporate Office & Branch Premises',
+      fa_office_equipment: 'Office Furniture & Branch Fixtures',
+      fa_motor_vehicles: 'Operating Lease & Fleet Vehicles',
+      fa_computer_it: 'Core Lending IT & Security Systems',
+    },
+    entityCustomItems: [
+      { slug: 'inc_credit_allow', statement: 'income', section: 'Operating Expenses', label: 'Consumer Credit & Lease Loss Allowances', sign: 'negative' },
+      { slug: 'bs_nca_lease_port', statement: 'balanceSheet', section: 'Non-Current Assets', label: 'Long-Term Lease Receivables Portfolio', sign: 'positive' },
+      { slug: 'cf_op_lease_port', statement: 'cashFlow', section: 'Operating Activities', label: 'Lease Receivables Portfolio Movement', sign: 'positive' },
+      { slug: 'cf_op_credit_allow', statement: 'cashFlow', section: 'Operating Activities', label: 'Consumer Credit Allowances', sign: 'positive' },
+      { slug: 'cf_fin_inst_term', statement: 'cashFlow', section: 'Financing Activities', label: 'Institutional Term Borrowings', sign: 'positive' },
+      { slug: 'cf_fin_securitized', statement: 'cashFlow', section: 'Financing Activities', label: 'Securitized Debt Facilities', sign: 'positive' },
+    ],
+    primaryDriverOverrides: {
+      salesRevenue: {
+        title: 'Lease, Loan & Credit Income',
+        badge: 'Portfolio Yield',
+        description: 'Income from financial leases, bridge financing, and consumer/corporate credit portfolios.',
+      },
+      closingInventory: {
+        title: 'Inventory (N/A for NBFI)',
+        badge: 'Not Applicable',
+        description: 'NBFIs manage financial portfolios rather than physical inventory (hidden on statements).',
+        notApplicable: true,
+      },
+    },
+  },
+
+  real_estate: {
+    entityType: 'real_estate',
+    classification: 'Real Estate & Construction',
+    statementTitles: {
+      income: {
+        title: 'Statement of Profit or Loss (Real Estate & Construction)',
+        subtitle: 'Project contract revenue, land & construction cost, milestone margins, and net profit',
+      },
+      balanceSheet: {
+        title: 'Statement of Financial Position (Balance Sheet)',
+        subtitle: 'Development WIP, land bank, customer booking advances, retention money, and project finance',
+      },
+      cashFlow: {
+        title: 'Statement of Cash Flows (Indirect Method)',
+        subtitle: 'Cash flows across construction WIP, customer advances, land capex, and project debt',
+      },
+      equity: {
+        title: 'Statement of Changes in Equity',
+        subtitle: 'Sponsor capital, REIT/equity inflows, retained earnings, and distributions',
+      },
+      fixedAssets: {
+        title: 'Schedule of Fixed Assets (Land Bank & Construction Plant)',
+        subtitle: 'Land & office buildings, heavy cranes/equipment, site fixtures, dumpers, and BIM/CAD IT',
+      },
+    },
+    hiddenConfigIds: [],
+    labelOverridesByConfigId: {
+      inc_revenue: 'Contract Revenue & Property Sales (Milestone Billing)',
+      inc_costOfSales: 'Construction, Land & Development Costs',
+      bs_closingInventory: 'Development Inventory & Construction WIP',
+      bs_tradeReceivables: 'Progress Billing & Buyer Receivables',
+      bs_otherReceivables: 'Retention Money & Contractor Advances',
+      bs_otherPayables: 'Customer Advances on Property Bookings',
+      bs_longTermBorrowings: 'Project Finance & Construction Term Loans',
+      cf_wc_inventory: '(Increase) / Decrease in Development WIP & Inventory',
+      fa_land_buildings: 'Land Bank & Office Buildings',
+      fa_plant_machinery: 'Construction Equipment & Heavy Cranes',
+      fa_office_equipment: 'Site Office & Project Fixtures',
+      fa_motor_vehicles: 'Heavy Dumpers & Transport Fleet',
+      fa_computer_it: 'BIM, CAD & Project IT Systems',
+    },
+    entityCustomItems: [
+      { slug: 'bs_cl_booking_adv', statement: 'balanceSheet', section: 'Current Liabilities', label: 'Customer Advances on Property Bookings', sign: 'positive' },
+      { slug: 'bs_ca_retention', statement: 'balanceSheet', section: 'Current Assets', label: 'Contract Retention Money Receivable', sign: 'positive' },
+      { slug: 'cf_op_wip', statement: 'cashFlow', section: 'Operating Activities', label: 'Real Estate Development Inventory Under Construction', sign: 'positive' },
+      { slug: 'cf_op_booking_adv', statement: 'cashFlow', section: 'Operating Activities', label: 'Customer Advances on Property Bookings', sign: 'positive' },
+      { slug: 'cf_op_retention', statement: 'cashFlow', section: 'Operating Activities', label: 'Contract Retention Money Adjustments', sign: 'positive' },
+      { slug: 'cf_fin_proj_debt', statement: 'cashFlow', section: 'Financing Activities', label: 'Project Finance Debt Facilities', sign: 'positive' },
+      { slug: 'cf_fin_reit_cap', statement: 'cashFlow', section: 'Financing Activities', label: 'Real Estate Investment Trust (REIT) Capital', sign: 'positive' },
+    ],
+    primaryDriverOverrides: {
+      salesRevenue: {
+        title: 'Contract & Property Sales Revenue',
+        badge: 'Milestone Billing',
+        description: 'Recognized project revenue from property handovers and construction milestones.',
+      },
+      closingInventory: {
+        title: 'Construction WIP & Land Inventory',
+        badge: 'Development Stock',
+        description: 'Unsold flats, plots, and work-in-progress construction costs capitalized under IAS 2.',
+      },
+    },
+  },
+
+  healthcare: {
+    entityType: 'healthcare',
+    classification: 'Healthcare & Hospital Networks',
+    statementTitles: {
+      income: {
+        title: 'Statement of Profit or Loss (Healthcare Operations)',
+        subtitle: 'Patient & diagnostic revenue, clinical/pharma costs, equipment depreciation, and net surplus',
+      },
+      balanceSheet: {
+        title: 'Statement of Financial Position (Balance Sheet)',
+        subtitle: 'Medical equipment, pharma consumables, insurance receivables, expansion debt, and equity',
+      },
+      cashFlow: {
+        title: 'Statement of Cash Flows (Indirect Method)',
+        subtitle: 'Cash flows from patient services, insurance claims, diagnostic capex, and equipment leases',
+      },
+      equity: {
+        title: 'Statement of Changes in Equity',
+        subtitle: 'Sponsor capital, retained earnings rollforward, and hospital expansion reserves',
+      },
+      fixedAssets: {
+        title: 'Schedule of Fixed Assets (Hospital & Medical Equipment)',
+        subtitle: 'Hospital buildings, diagnostic/MRI equipment, ward fixtures, ambulances, and HMS IT',
+      },
+    },
+    hiddenConfigIds: [],
+    labelOverridesByConfigId: {
+      inc_revenue: 'Patient, Clinical & Diagnostic Revenue',
+      inc_costOfSales: 'Medical, Surgical & Pharmaceutical Supplies Cost',
+      inc_operatingExpenses: 'Physician, Nursing & Hospital Admin Expenses',
+      bs_closingInventory: 'Medical & Pharmaceutical Consumables Inventory',
+      bs_tradeReceivables: 'Health Insurance & Patient Receivables',
+      bs_longTermBorrowings: 'Hospital Expansion Term Debt & Equipment Leases',
+      cf_wc_inventory: '(Increase) / Decrease in Medical & Pharma Inventory',
+      cf_wc_receivables: '(Increase) / Decrease in Insurance & Patient Receivables',
+      fa_land_buildings: 'Hospital Buildings & Clinical Wings',
+      fa_plant_machinery: 'Medical, Diagnostic & Surgical Equipment',
+      fa_office_equipment: 'Ward Beds, Furniture & Fixtures',
+      fa_motor_vehicles: 'Ambulances & Medical Fleet',
+      fa_computer_it: 'Hospital Management IT & Telemedicine',
+    },
+    entityCustomItems: [
+      { slug: 'cf_op_med_consumables', statement: 'cashFlow', section: 'Operating Activities', label: 'Medical & Pharmaceutical Consumables Adjustment', sign: 'positive' },
+      { slug: 'cf_op_ins_rec', statement: 'cashFlow', section: 'Operating Activities', label: 'Health Insurance Receivables Settlement', sign: 'positive' },
+      { slug: 'cf_fin_equip_lease', statement: 'cashFlow', section: 'Financing Activities', label: 'Diagnostic Equipment Leasing Obligations', sign: 'positive' },
+      { slug: 'cf_fin_hosp_debt', statement: 'cashFlow', section: 'Financing Activities', label: 'Hospital Expansion Term Debt', sign: 'positive' },
+    ],
+    primaryDriverOverrides: {
+      salesRevenue: {
+        title: 'Patient & Diagnostic Revenue',
+        badge: 'Clinical Income',
+        description: 'Inpatient, outpatient, surgical, diagnostic, and pharmacy revenue streams.',
+      },
+      closingInventory: {
+        title: 'Medical & Pharma Inventory',
+        badge: 'Consumables Stock',
+        description: 'Pharmaceuticals, reagents, and surgical consumables held for hospital operations.',
+      },
+    },
+  },
+
+  education: {
+    entityType: 'education',
+    classification: 'Educational Institutions & Universities',
+    statementTitles: {
+      income: {
+        title: 'Statement of Income & Expenditure (Education)',
+        subtitle: 'Tuition & research grants, faculty & academic delivery costs, and net operating surplus',
+      },
+      balanceSheet: {
+        title: 'Statement of Financial Position (Balance Sheet)',
+        subtitle: 'Campus infrastructure, student fee receivables, deferred tuition, endowment funds, and net assets',
+      },
+      cashFlow: {
+        title: 'Statement of Cash Flows (Indirect Method)',
+        subtitle: 'Cash flows from tuition receipts, academic grants, campus capex, and endowment inflows',
+      },
+      equity: {
+        title: 'Statement of Changes in Net Assets & Endowment Funds',
+        subtitle: 'Endowment capital, unrestricted accumulated surplus, and restricted academic reserves',
+      },
+      fixedAssets: {
+        title: 'Schedule of Fixed Assets (Campus & Laboratory Assets)',
+        subtitle: 'Academic buildings, laboratories, library/classroom fixtures, buses, and LMS IT',
+      },
+    },
+    hiddenConfigIds: ['bs_closingInventory', 'cf_wc_inventory'],
+    labelOverridesByConfigId: {
+      inc_revenue: 'Tuition, Enrollment & Academic Fee Revenue',
+      inc_costOfSales: 'Direct Academic, Faculty & Research Costs',
+      inc_operatingExpenses: 'Campus Administration & Student Support Expenses',
+      inc_interestIncome: 'Endowment, Grant & Investment Income',
+      bs_tradeReceivables: 'Student Tuition & Grant Receivables',
+      bs_otherPayables: 'Deferred Tuition & Enrollment Fees',
+      bs_shareCapital: 'Endowment & Founding Capital Fund',
+      bs_retainedEarnings: 'Accumulated Operating Surplus / (Deficit)',
+      bs_reserves: 'Restricted Scholarship & Research Funds',
+      eq_openingShareCapital: 'Opening Endowment & Founding Fund',
+      eq_shareCapitalIssued: 'New Endowment Capital Contributions',
+      eq_openingRetainedEarnings: 'Opening Accumulated Surplus',
+      eq_netProfitForYear: 'Net Surplus / (Deficit) for the Year',
+      eq_dividendsPaid: 'Scholarship & Capital Transfers',
+      eq_openingReserves: 'Opening Restricted Academic Funds',
+      fa_land_buildings: 'Campus Land, Academic & Hostel Buildings',
+      fa_plant_machinery: 'Laboratory & Scientific Equipment',
+      fa_office_equipment: 'Library, Classroom Furniture & Fixtures',
+      fa_motor_vehicles: 'Campus Buses & Transport Fleet',
+      fa_computer_it: 'LMS, Computing Labs & IT Infrastructure',
+    },
+    entityCustomItems: [
+      { slug: 'inc_research_grants', statement: 'income', section: 'Revenue & Gross Margin', label: 'Research & Academic Grant Income', sign: 'positive' },
+      { slug: 'bs_cl_deferred_tuition', statement: 'balanceSheet', section: 'Current Liabilities', label: 'Deferred Tuition & Unearned Fees', sign: 'positive' },
+      { slug: 'cf_op_def_tuition', statement: 'cashFlow', section: 'Operating Activities', label: 'Deferred Tuition & Enrollment Fees', sign: 'positive' },
+      { slug: 'cf_op_acad_grants', statement: 'cashFlow', section: 'Operating Activities', label: 'Academic Grant Adjustments', sign: 'positive' },
+      { slug: 'cf_fin_endowment', statement: 'cashFlow', section: 'Financing Activities', label: 'Endowment Capital Inflows', sign: 'positive' },
+      { slug: 'cf_fin_campus_dev', statement: 'cashFlow', section: 'Financing Activities', label: 'Campus Infrastructure Development Financing', sign: 'positive' },
+    ],
+    primaryDriverOverrides: {
+      salesRevenue: {
+        title: 'Tuition & Academic Fee Revenue',
+        badge: 'Enrollment Income',
+        description: 'Annual tuition, admission, laboratory, and academic grant revenues.',
+      },
+      closingInventory: {
+        title: 'Inventory (N/A for Education)',
+        badge: 'Not Applicable',
+        description: 'Educational institutions normally hold no commercial inventory (hidden on statements).',
+        notApplicable: true,
+      },
+      netProfit: {
+        title: 'Net Surplus / (Deficit) for Year',
+        badge: 'Fund Surplus',
+        description: 'Excess of income over expenditure added to accumulated institutional funds.',
+      },
+    },
+  },
+
+  ngo: {
+    entityType: 'ngo',
+    classification: 'NGO / Non-Profit Organization',
+    statementTitles: {
+      income: {
+        title: 'Statement of Activities (Income & Expenditure)',
+        subtitle: 'Donor grants & contributions, direct program disbursements, admin overhead, and net surplus/(deficit)',
+      },
+      balanceSheet: {
+        title: 'Statement of Financial Position (Net Assets & Funds)',
+        subtitle: 'Program assets, donor receivables, unearned grants, restricted funds, and accumulated general fund',
+      },
+      cashFlow: {
+        title: 'Statement of Cash Flows (Non-Profit Activities)',
+        subtitle: 'Cash inflows from donor grants, program aid disbursements, and endowment/soft-loan receipts',
+      },
+      equity: {
+        title: 'Statement of Changes in Net Assets & Restricted Funds',
+        subtitle: 'General/accumulated fund, restricted donor program funds, and endowment capital movements',
+      },
+      fixedAssets: {
+        title: 'Schedule of Fixed Assets (Field Offices & Program Equipment)',
+        subtitle: 'Field offices, outreach equipment, relief vehicles, and M&E IT systems',
+      },
+    },
+    hiddenConfigIds: [
+      'bs_closingInventory',
+      'cf_wc_inventory',
+      'inc_taxExpense',
+      'bs_currentTaxPayable',
+      'cf_tax_paid',
+      'eq_shareCapitalIssued',
+      'cf_shares_issue',
+      'eq_dividendsPaid',
+      'cf_dividends_paid',
+      'fa_plant_machinery',
+    ],
+    labelOverridesByConfigId: {
+      inc_revenue: 'Donor Grants, Donations & Program Income',
+      inc_costOfSales: 'Direct Program & Beneficiary Expenditure',
+      inc_operatingExpenses: 'Administrative, Governance & Fundraising Expenses',
+      inc_interestIncome: 'Bank Deposit & Endowment Investment Income',
+      inc_financeCost: 'Soft Loan / Program Facility Financing Cost',
+      bs_tradeReceivables: 'Grants & Donor Contributions Receivable',
+      bs_otherReceivables: 'Field Advances, Staff Advances & Prepayments',
+      bs_otherPayables: 'Unearned Grant Receipts & Deferred Funds',
+      bs_longTermBorrowings: 'Institutional Soft Loans & Program Facilities',
+      bs_shareCapital: 'Capital / Endowment Fund (Non-Commercial)',
+      bs_retainedEarnings: 'Unrestricted General / Accumulated Fund',
+      bs_reserves: 'Restricted Donor Program Funds',
+      cf_pbt: 'Excess of Income over Expenditure (Surplus / Deficit)',
+      cf_wc_receivables: '(Increase) / Decrease in Donor Grants Receivable',
+      cf_wc_payables: 'Increase / (Decrease) in Program Payables',
+      cf_wc_other_pay: 'Increase / (Decrease) in Unearned Grant Receipts',
+      cf_borrow_proceeds: 'Proceeds from Institutional Soft Loans',
+      cf_borrow_repay: 'Repayment of Institutional Soft Loans',
+      eq_openingShareCapital: 'Opening Capital / Endowment Fund',
+      eq_openingRetainedEarnings: 'Opening Unrestricted General Fund',
+      eq_netProfitForYear: 'Net Surplus / (Deficit) for the Year',
+      eq_openingReserves: 'Opening Restricted Donor Program Funds',
+      eq_otherComprehensiveIncome: 'Net Additions to Restricted Program Funds',
+      fa_land_buildings: 'Field Offices & Community Centers',
+      fa_office_equipment: 'Program Field Equipment & Fixtures',
+      fa_motor_vehicles: 'Field Relief & Outreach Vehicles',
+      fa_computer_it: 'Monitoring, Evaluation & IT Systems',
+    },
+    entityCustomItems: [
+      { slug: 'inc_restricted_grants', statement: 'income', section: 'Revenue & Gross Margin', label: 'Restricted Donor Program Grants', sign: 'positive' },
+      { slug: 'bs_cl_unearned_grants', statement: 'balanceSheet', section: 'Current Liabilities', label: 'Unearned Grant Receipts (Deferred Grants)', sign: 'positive' },
+      { slug: 'bs_eq_restricted_fund', statement: 'balanceSheet', section: 'Equity', label: 'Restricted Program & Endowment Fund', sign: 'positive' },
+      { slug: 'cf_op_unearned_grants', statement: 'cashFlow', section: 'Operating Activities', label: 'Unearned Grant Receipts Adjustment', sign: 'positive' },
+      { slug: 'cf_op_beneficiary_aid', statement: 'cashFlow', section: 'Operating Activities', label: 'Program Beneficiary Aid Disbursements', sign: 'negative' },
+      { slug: 'cf_fin_donor_endow', statement: 'cashFlow', section: 'Financing Activities', label: 'Donor Capital Endowment Contributions', sign: 'positive' },
+      { slug: 'cf_fin_soft_loans', statement: 'cashFlow', section: 'Financing Activities', label: 'Institutional Soft Loans', sign: 'positive' },
+      { slug: 'eq_restricted_grants', statement: 'equity', section: 'Reserves & OCI', label: 'Restricted Donor Fund Grants Received', sign: 'positive' },
+    ],
+    primaryDriverOverrides: {
+      salesRevenue: {
+        title: 'Grant & Donor Receipts',
+        badge: 'Funding Inflow',
+        description: 'Total donor grants, contributions, and restricted/unrestricted program funding.',
+      },
+      closingInventory: {
+        title: 'Inventory (N/A for NGO)',
+        badge: 'Not Applicable',
+        description: 'Non-profit organizations do not hold commercial sales inventory (hidden on statements).',
+        notApplicable: true,
+      },
+      netProfit: {
+        title: 'Net Surplus / (Deficit) for Year',
+        badge: 'Program Surplus',
+        description: 'Excess of grant income over program & administrative expenditure (tax-exempt entity).',
+      },
+      repaymentOfBorrowings: {
+        title: 'Repayment of Soft Loans',
+        badge: 'Facility Repayment',
+        description: 'Principal repayment of institutional soft loans or microfinance program facilities.',
+      },
+    },
+  },
+};
+
+export function getEntityStatementBlueprint(entityType: EntityType): EntityStatementBlueprint {
+  return ENTITY_TYPE_STATEMENT_BLUEPRINTS[entityType] || ENTITY_TYPE_STATEMENT_BLUEPRINTS.manufacturing;
+}
+
+export function getStatementTitlesForEntity(entityType: EntityType): EntityStatementTitleSet {
+  return getEntityStatementBlueprint(entityType).statementTitles;
+}
+
+/**
+ * Dynamically builds the StatementConfigItem list for a selected Section 76.5 Entity Type:
+ * - Updates standard element visibility & labels to match the entity type.
+ * - Replaces prior auto-generated `entity_*` custom elements with the new entity's elements.
+ * - Preserves all user-created custom elements (IDs not starting with `entity_`).
+ */
+// ---------------- OWNERSHIP-BASED ENTITY CLASSIFICATION (BANGLADESH PRACTICES) ---------------- //
+export const DEFAULT_PARTNERS: PartnerAccountConfig[] = [
+  { id: 'partner_1', name: 'Partner 1', profitSharePct: 50 },
+  { id: 'partner_2', name: 'Partner 2', profitSharePct: 50 },
+];
+
+export interface OwnershipStatementBlueprint {
+  ownershipType: OwnershipType;
+  label: string;
+  statutoryRef: string;
+  desc: string;
+  equityStatementTitle: string;
+  equityStatementSubtitle: string;
+  balanceSheetEquitySectionTitle: string;
+  hiddenConfigIds: string[];
+  labelOverridesByConfigId: Record<string, string>;
+  ownershipCustomItems: EntityCustomElementSpec[];
+  keyElementsSummary: string[];
+}
+
+export const OWNERSHIP_TYPE_BLUEPRINTS: Record<OwnershipType, OwnershipStatementBlueprint> = {
+  proprietorship: {
+    ownershipType: 'proprietorship',
+    label: 'Proprietorship',
+    statutoryRef: 'Sole Proprietorship · Income Tax Act 2023',
+    desc: "Owner's Capital, Drawings, Additional Capital Introduced, Retained Business Profit, Assets, Liabilities, Revenue, Expenses, Net Profit/Loss & Cash Flow.",
+    equityStatementTitle: "Statement of Changes in Owner's Capital",
+    equityStatementSubtitle: "Owner's capital, additional capital introduced, retained business profit, and proprietor drawings",
+    balanceSheetEquitySectionTitle: "Owner's Capital & Equity",
+    hiddenConfigIds: [
+      'bs_reserves',
+      'eq_openingReserves',
+      'eq_otherComprehensiveIncome',
+      'inc_taxExpense',
+      'bs_currentTaxPayable',
+      'cf_tax_paid',
+    ],
+    labelOverridesByConfigId: {
+      bs_shareCapital: "Owner's Capital",
+      bs_retainedEarnings: 'Retained Business Profit',
+      eq_openingShareCapital: "Opening Owner's Capital",
+      eq_shareCapitalIssued: 'Additional Capital Introduced',
+      eq_openingRetainedEarnings: 'Opening Retained Business Profit',
+      eq_netProfitForYear: 'Net Profit / (Loss) for the Year',
+      eq_dividendsPaid: "Owner's Drawings",
+      cf_shares_issue: 'Additional Capital Introduced by Owner',
+      cf_dividends_paid: 'Drawings by Proprietor',
+      cf_pbt: 'Net Profit / (Loss) for the Year',
+    },
+    ownershipCustomItems: [],
+    keyElementsSummary: [
+      "Owner's Capital",
+      'Additional Capital Introduced',
+      'Drawings',
+      'Retained Business Profit',
+      'Assets & Liabilities',
+      'Revenue, Expenses & Net Profit/Loss',
+      'Cash Flow',
+    ],
+  },
+
+  partnership: {
+    ownershipType: 'partnership',
+    label: 'Partnership',
+    statutoryRef: 'Partnership Act 1932 · Bangladesh Practice',
+    desc: "Partners' Capital Accounts, individual partner contributions & drawings, profit/loss distribution, Assets, Liabilities, Revenue, Expenses & Cash Flow.",
+    equityStatementTitle: "Statement of Changes in Partners' Capital Accounts",
+    equityStatementSubtitle: "Individual partners' capital contributions, profit/loss distribution, and drawings by each partner",
+    balanceSheetEquitySectionTitle: "Partners' Capital Accounts",
+    hiddenConfigIds: [
+      'bs_reserves',
+      'eq_openingReserves',
+      'eq_otherComprehensiveIncome',
+      'inc_taxExpense',
+      'bs_currentTaxPayable',
+      'cf_tax_paid',
+    ],
+    labelOverridesByConfigId: {
+      bs_shareCapital: "Partners' Capital Accounts",
+      bs_retainedEarnings: "Partners' Current / Profit Distribution Accounts",
+      eq_openingShareCapital: "Opening Partners' Capital Accounts",
+      eq_shareCapitalIssued: "Individual Partners' Capital Contributions",
+      eq_openingRetainedEarnings: "Opening Partners' Current / Profit Accounts",
+      eq_netProfitForYear: 'Net Profit / (Loss) for Partner Distribution',
+      eq_dividendsPaid: 'Drawings by Partners (Aggregate)',
+      cf_shares_issue: "Partners' Capital Contributions",
+      cf_dividends_paid: 'Drawings by Partners',
+      cf_pbt: 'Net Profit / (Loss) Before Allocation',
+    },
+    ownershipCustomItems: [],
+    keyElementsSummary: [
+      "Partners' Capital Accounts",
+      'Individual Capital Contributions',
+      'Drawings by Each Partner',
+      'Profit / Loss Distribution',
+      'Assets & Liabilities',
+      'Revenue, Expenses & Cash Flow',
+    ],
+  },
+
+  limited_company: {
+    ownershipType: 'limited_company',
+    label: 'Limited Company',
+    statutoryRef: 'Companies Act 1994 (Pvt. Ltd.) · BFRS/IFRS',
+    desc: "Share Capital, Reserves & Surplus, Retained Earnings, Directors'/Shareholders' Equity, Assets, Liabilities, Revenue, Expenses, Taxation & Cash Flow.",
+    equityStatementTitle: 'Statement of Changes in Equity',
+    equityStatementSubtitle: "Share capital movements, reserves & surplus, retained earnings, and Directors'/Shareholders' equity",
+    balanceSheetEquitySectionTitle: "Directors' / Shareholders' Equity",
+    hiddenConfigIds: [],
+    labelOverridesByConfigId: {},
+    ownershipCustomItems: [],
+    keyElementsSummary: [
+      'Share Capital',
+      'Reserves & Surplus',
+      'Retained Earnings',
+      "Directors' / Shareholders' Equity",
+      'Taxation',
+      'Net Profit/Loss & Cash Flow',
+    ],
+  },
+
+  public_limited_company: {
+    ownershipType: 'public_limited_company',
+    label: 'Public Limited Company',
+    statutoryRef: 'Companies Act 1994 (PLC) · BSEC & IFRS/IAS 1',
+    desc: "Authorized, Issued & Paid-up Capital, Share Premium, Reserves & Surplus, Retained Earnings, Shareholders' Equity, Taxation, Dividends & Cash Flow.",
+    equityStatementTitle: "Statement of Changes in Shareholders' Equity (PLC)",
+    equityStatementSubtitle: "Paid-up share capital, share premium, reserves & surplus, retained earnings, and dividends",
+    balanceSheetEquitySectionTitle: "Shareholders' Equity",
+    hiddenConfigIds: [],
+    labelOverridesByConfigId: {
+      bs_shareCapital: 'Issued, Subscribed & Paid-up Capital',
+      bs_retainedEarnings: 'Retained Earnings',
+      bs_reserves: 'Reserves & Surplus',
+      eq_openingShareCapital: 'Opening Paid-up Share Capital',
+      eq_shareCapitalIssued: 'New Shares Issued (Rights / IPO)',
+      eq_dividendsPaid: 'Dividends Paid to Shareholders',
+      cf_shares_issue: 'Proceeds from Issue of Share Capital (IPO / Rights)',
+      cf_dividends_paid: 'Dividends Paid to Shareholders',
+    },
+    ownershipCustomItems: [
+      { slug: 'eq_share_premium', statement: 'equity', section: 'Reserves & OCI', label: 'Share Premium Reserve', sign: 'positive' },
+    ],
+    keyElementsSummary: [
+      'Authorized Capital (Memo)',
+      'Issued Capital (Memo)',
+      'Paid-up Capital',
+      'Share Premium',
+      'Reserves & Surplus',
+      'Retained Earnings',
+      'Taxation & Dividends',
+      'Cash Flow',
+    ],
+  },
+};
+
+export function normalizeOwnershipType(ownershipType?: OwnershipType): OwnershipType {
+  if (
+    ownershipType === 'proprietorship' ||
+    ownershipType === 'partnership' ||
+    ownershipType === 'limited_company' ||
+    ownershipType === 'public_limited_company'
+  ) {
+    return ownershipType;
+  }
+  return 'limited_company';
+}
+
+export function getOwnershipTypeBlueprint(ownershipType?: OwnershipType): OwnershipStatementBlueprint {
+  return OWNERSHIP_TYPE_BLUEPRINTS[normalizeOwnershipType(ownershipType)];
+}
+
+export function getActivePartners(partners?: PartnerAccountConfig[]): PartnerAccountConfig[] {
+  if (Array.isArray(partners) && partners.length > 0) {
+    return partners;
+  }
+  return DEFAULT_PARTNERS;
+}
+
+/**
+ * Dynamically builds the StatementConfigItem list combining:
+ * 1. Section 76.5 Entity Type (sector elements, titles, classifications)
+ * 2. Ownership Type (capital/equity structure, drawings/dividends, taxation)
+ * Preserves all user-created custom elements (IDs not starting with `entity_` or `own_`).
+ */
+export function buildStatementConfigForEntityType(
+  entityType: EntityType,
+  currentConfig: StatementConfigItem[],
+  years: number[] = [],
+  ownershipType?: OwnershipType
+): StatementConfigItem[] {
+  const blueprint = getEntityStatementBlueprint(entityType);
+  const resolvedOwnership = normalizeOwnershipType(ownershipType);
+  const ownershipBlueprint = getOwnershipTypeBlueprint(resolvedOwnership);
+
+  // Union of non-applicable items across both Entity Type and Ownership Type
+  const hiddenSet = new Set([
+    ...blueprint.hiddenConfigIds,
+    ...ownershipBlueprint.hiddenConfigIds,
+  ]);
+  const defaultById = new Map(DEFAULT_STATEMENT_CONFIG_ITEMS.map(d => [d.id, d]));
+
+  // Keep user-created custom items (not auto-generated entity_* or own_*)
+  const userCustomItems = currentConfig.filter(
+    item => item.isCustom && !item.id.startsWith('entity_') && !item.id.startsWith('own_')
+  );
+
+  // Preserve any customValues entered if re-applying/switching to the same auto-generated items
+  const existingAutoCustomById = new Map(
+    currentConfig
+      .filter(item => item.isCustom && (item.id.startsWith('entity_') || item.id.startsWith('own_')))
+      .map(item => [item.id, item])
+  );
+
+  const existingStandardById = new Map(
+    currentConfig.filter(item => !item.isCustom).map(item => [item.id, item])
+  );
+
+  const standardItems: StatementConfigItem[] = DEFAULT_STATEMENT_CONFIG_ITEMS.map(defItem => {
+    const existing = existingStandardById.get(defItem.id);
+    // Ownership label takes precedence for equity/capital/tax/dividend accounts when specified
+    const combinedLabel =
+      ownershipBlueprint.labelOverridesByConfigId[defItem.id] ||
+      blueprint.labelOverridesByConfigId[defItem.id] ||
+      defaultById.get(defItem.id)?.label ||
+      defItem.label;
+    const shouldHide = hiddenSet.has(defItem.id);
+
+    return {
+      ...defItem,
+      label: combinedLabel,
+      isVisible: !shouldHide,
+      order: existing?.order ?? defItem.order,
+    };
+  });
+
+  // Entity-specific custom elements
+  let nextOrder = standardItems.length + 1;
+  const entityCustomItems: StatementConfigItem[] = blueprint.entityCustomItems.map(spec => {
+    const id = `entity_${entityType}_${spec.slug}`;
+    const existing = existingAutoCustomById.get(id);
+    const seedValues =
+      existing?.customValues && Object.keys(existing.customValues).length > 0
+        ? existing.customValues
+        : Object.fromEntries(years.map(y => [y, 0]));
+
+    return {
+      id,
+      statement: spec.statement,
+      section: spec.section,
+      label: spec.label,
+      isMandatory: false,
+      isVisible: existing ? existing.isVisible : true,
+      order: nextOrder++,
+      isCustom: true,
+      sign: spec.sign,
+      customValues: seedValues,
+    };
+  });
+
+  // Ownership-specific custom elements (e.g. Share Premium Reserve for PLC)
+  const ownershipCustomItems: StatementConfigItem[] = ownershipBlueprint.ownershipCustomItems.map(spec => {
+    const id = `own_${resolvedOwnership}_${spec.slug}`;
+    const existing = existingAutoCustomById.get(id);
+    const seedValues =
+      existing?.customValues && Object.keys(existing.customValues).length > 0
+        ? existing.customValues
+        : Object.fromEntries(years.map(y => [y, 0]));
+
+    return {
+      id,
+      statement: spec.statement,
+      section: spec.section,
+      label: spec.label,
+      isMandatory: false,
+      isVisible: existing ? existing.isVisible : true,
+      order: nextOrder++,
+      isCustom: true,
+      sign: spec.sign,
+      customValues: seedValues,
+    };
+  });
+
+  return [...standardItems, ...entityCustomItems, ...ownershipCustomItems, ...userCustomItems];
+}
+
+/**
+ * Updates StatementLabelOverrides when switching Entity Type and/or Ownership Type.
+ * Clears previous blueprint labels while keeping manual user label overrides untouched.
+ */
+export function applyEntityTypeLabelOverrides(
+  nextEntityType: EntityType,
+  prevEntityType: EntityType,
+  nextConfig: StatementConfigItem[],
+  prevOverrides: StatementLabelOverrides = {},
+  nextOwnershipType?: OwnershipType,
+  prevOwnershipType?: OwnershipType
+): StatementLabelOverrides {
+  const prevEntityBp = getEntityStatementBlueprint(prevEntityType);
+  const nextEntityBp = getEntityStatementBlueprint(nextEntityType);
+  const prevOwnBp = getOwnershipTypeBlueprint(prevOwnershipType);
+  const nextOwnBp = getOwnershipTypeBlueprint(nextOwnershipType);
+  const defaultLabelMap = new Map(DEFAULT_STATEMENT_CONFIG_ITEMS.map(d => [d.id, d.label]));
+  const next: StatementLabelOverrides = { ...prevOverrides };
+
+  const getPrevLabel = (cfgId: string) =>
+    prevOwnBp.labelOverridesByConfigId[cfgId] || prevEntityBp.labelOverridesByConfigId[cfgId];
+  const getNextLabel = (cfgId: string) =>
+    nextOwnBp.labelOverridesByConfigId[cfgId] || nextEntityBp.labelOverridesByConfigId[cfgId];
+
+  // Clear previous blueprint overrides unless user typed a custom label
+  Object.entries(STATEMENT_CONFIG_TO_OVERRIDE_KEY).forEach(([cfgId, mapping]) => {
+    const key = `${mapping.stmt}_${mapping.field}`;
+    const prevLbl = getPrevLabel(cfgId);
+    const defLbl = defaultLabelMap.get(cfgId);
+    if (
+      next[key] !== undefined &&
+      (next[key] === prevLbl ||
+        next[key] === prevEntityBp.labelOverridesByConfigId[cfgId] ||
+        next[key] === prevOwnBp.labelOverridesByConfigId[cfgId] ||
+        next[key] === defLbl)
+    ) {
+      delete next[key];
+    }
+  });
+  FIXED_ASSET_CATEGORY_CONFIG_IDS.forEach((cfgId, idx) => {
+    const key = `fa_${idx}`;
+    const prevLbl = getPrevLabel(cfgId);
+    const defLbl = defaultLabelMap.get(cfgId);
+    if (next[key] !== undefined && (next[key] === prevLbl || next[key] === defLbl)) {
+      delete next[key];
+    }
+  });
+
+  // Apply combined next blueprint labels
+  nextConfig.forEach(item => {
+    if (item.isCustom) return;
+    const defLbl = defaultLabelMap.get(item.id);
+    const combinedLbl = getNextLabel(item.id);
+    const mapping = STATEMENT_CONFIG_TO_OVERRIDE_KEY[item.id];
+    if (mapping) {
+      const key = `${mapping.stmt}_${mapping.field}`;
+      if (combinedLbl && combinedLbl !== defLbl) {
+        next[key] = combinedLbl;
+      } else if (next[key] && (next[key] === getPrevLabel(item.id) || next[key] === defLbl)) {
+        delete next[key];
+      }
+      return;
+    }
+    const faIdx = FIXED_ASSET_CATEGORY_CONFIG_IDS.indexOf(
+      item.id as (typeof FIXED_ASSET_CATEGORY_CONFIG_IDS)[number]
+    );
+    if (faIdx !== -1) {
+      const key = `fa_${faIdx}`;
+      if (combinedLbl && combinedLbl !== defLbl) {
+        next[key] = combinedLbl;
+      } else if (next[key] && (next[key] === getPrevLabel(item.id) || next[key] === defLbl)) {
+        delete next[key];
+      }
+    }
+  });
+
+  return next;
+}
+
+export interface EntityTypeStatementSummary {
+  classification: string;
+  ownershipLabel: string;
+  totalActiveStandard: number;
+  hiddenCount: number;
+  hiddenLabels: string[];
+  addedCustomCount: number;
+  relabeledCount: number;
+  perStatementCounts: Record<StatementConfigItem['statement'], { active: number; hidden: number; added: number }>;
+  sampleAddedLabels: string[];
+  hiddenConfigIds: string[];
+  ownershipKeyElements: string[];
+}
+
+export function getEntityTypeStatementSummary(
+  entityType: EntityType,
+  ownershipType?: OwnershipType
+): EntityTypeStatementSummary {
+  const blueprint = getEntityStatementBlueprint(entityType);
+  const ownershipBlueprint = getOwnershipTypeBlueprint(ownershipType);
+  const combinedHidden = Array.from(
+    new Set([...blueprint.hiddenConfigIds, ...ownershipBlueprint.hiddenConfigIds])
+  );
+  const hiddenSet = new Set(combinedHidden);
+  const defaultById = new Map(DEFAULT_STATEMENT_CONFIG_ITEMS.map(d => [d.id, d]));
+
+  const perStatementCounts: Record<StatementConfigItem['statement'], { active: number; hidden: number; added: number }> = {
+    income: { active: 0, hidden: 0, added: 0 },
+    balanceSheet: { active: 0, hidden: 0, added: 0 },
+    cashFlow: { active: 0, hidden: 0, added: 0 },
+    equity: { active: 0, hidden: 0, added: 0 },
+    fixedAssets: { active: 0, hidden: 0, added: 0 },
+  };
+
+  let totalActiveStandard = 0;
+  DEFAULT_STATEMENT_CONFIG_ITEMS.forEach(item => {
+    if (hiddenSet.has(item.id)) {
+      perStatementCounts[item.statement].hidden += 1;
+    } else {
+      perStatementCounts[item.statement].active += 1;
+      totalActiveStandard += 1;
+    }
+  });
+
+  const allAdded = [...blueprint.entityCustomItems, ...ownershipBlueprint.ownershipCustomItems];
+  allAdded.forEach(spec => {
+    perStatementCounts[spec.statement].added += 1;
+  });
+
+  const hiddenLabels = combinedHidden
+    .map(id => defaultById.get(id)?.label)
+    .filter((lbl): lbl is string => Boolean(lbl));
+
+  const combinedRelabeled = new Set([
+    ...Object.keys(blueprint.labelOverridesByConfigId),
+    ...Object.keys(ownershipBlueprint.labelOverridesByConfigId),
+  ]);
+
+  return {
+    classification: blueprint.classification,
+    ownershipLabel: ownershipBlueprint.label,
+    totalActiveStandard,
+    hiddenCount: combinedHidden.length,
+    hiddenLabels,
+    addedCustomCount: allAdded.length,
+    relabeledCount: combinedRelabeled.size,
+    perStatementCounts,
+    sampleAddedLabels: allAdded.slice(0, 6).map(i => i.label),
+    hiddenConfigIds: combinedHidden,
+    ownershipKeyElements: ownershipBlueprint.keyElementsSummary,
+  };
+}
+
+export function getPrimaryDriverDisplayForEntity(
+  entityType: EntityType,
+  driverKey: PrimaryDriverKey,
+  defaults: { title: string; badge: string; description: string },
+  ownershipType?: OwnershipType
+): { title: string; badge: string; description: string; notApplicable: boolean } {
+  const override = getEntityStatementBlueprint(entityType).primaryDriverOverrides[driverKey];
+  const resolvedOwnership = normalizeOwnershipType(ownershipType);
+  let base = override
+    ? {
+        title: override.title || defaults.title,
+        badge: override.badge || defaults.badge,
+        description: override.description || defaults.description,
+        notApplicable: Boolean(override.notApplicable),
+      }
+    : { ...defaults, notApplicable: false };
+
+  if (driverKey === 'netProfit' && (resolvedOwnership === 'proprietorship' || resolvedOwnership === 'partnership')) {
+    return {
+      ...base,
+      title: resolvedOwnership === 'partnership' ? 'Net Profit / (Loss) for Distribution' : 'Net Profit / (Loss)',
+      badge: resolvedOwnership === 'partnership' ? 'Partner Allocation' : "Owner's Surplus",
+      description:
+        resolvedOwnership === 'partnership'
+          ? 'Net business profit or loss distributed across partners by profit-sharing ratio.'
+          : "Net profit or loss credited directly to Retained Business Profit & Owner's Capital.",
+    };
+  }
+  return base;
+}
 
 // ---------------- PREVIOUS FINANCIALS FORMAT BUILDER (Exact Compliance) ---------------- //
 export function buildPreviousFormatData(

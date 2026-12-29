@@ -13,8 +13,12 @@ import {
   BookmarkCheck,
   Check,
 } from 'lucide-react';
-import { StatementConfigItem } from '../types/financial';
-import { generateCustomElementUnevenSeries } from '../services/financialEngine';
+import { EntityType, OwnershipType, StatementConfigItem } from '../types/financial';
+import {
+  generateCustomElementUnevenSeries,
+  getEntityTypeStatementSummary,
+  getOwnershipTypeBlueprint,
+} from '../services/financialEngine';
 
 interface StatementConfigViewProps {
   configItems: StatementConfigItem[];
@@ -25,6 +29,8 @@ interface StatementConfigViewProps {
   hasSavedDefault?: boolean;
   savedDefaultAt?: string | null;
   years?: number[];
+  entityType?: EntityType;
+  ownershipType?: OwnershipType;
 }
 
 type StatementFilter = 'all' | 'income' | 'balanceSheet' | 'cashFlow' | 'equity' | 'fixedAssets';
@@ -63,7 +69,11 @@ export const StatementConfigView: React.FC<StatementConfigViewProps> = ({
   hasSavedDefault = false,
   savedDefaultAt = null,
   years = [],
+  entityType,
+  ownershipType,
 }) => {
+  const entitySummary = entityType ? getEntityTypeStatementSummary(entityType, ownershipType) : null;
+  const ownershipBp = ownershipType ? getOwnershipTypeBlueprint(ownershipType) : null;
   const [selectedStatement, setSelectedStatement] = useState<StatementFilter>('all');
   const [selectedSection, setSelectedSection] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -249,6 +259,22 @@ export const StatementConfigView: React.FC<StatementConfigViewProps> = ({
             <span className="text-[11px] font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-md">
               {totalSelectedCount} / {filteredItems.length} Selected
             </span>
+            {entitySummary && (
+              <span
+                className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md"
+                title={`Section 76.5 Entity Type classification: ${entitySummary.classification}`}
+              >
+                {entitySummary.classification}
+              </span>
+            )}
+            {ownershipBp && (
+              <span
+                className="text-[11px] font-semibold text-sky-800 bg-sky-50 border border-sky-200 px-2 py-0.5 rounded-md"
+                title={`Ownership Type: ${ownershipBp.statutoryRef}`}
+              >
+                {ownershipBp.label}
+              </span>
+            )}
             {hasSavedDefault && (
               <span
                 className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md flex items-center gap-1"

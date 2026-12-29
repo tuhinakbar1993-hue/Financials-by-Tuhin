@@ -87,12 +87,17 @@ import {
   STD_CF_SECTIONS,
   generateNotesToFinancialStatements,
   normalizeFinancialYearEnd,
+  getStatementTitlesForEntity,
+  getOwnershipTypeBlueprint,
+  normalizeOwnershipType,
+  getActivePartners,
 } from '../services/financialEngine';
 import { PreviousFormatSuiteView, ProjectedFormatSuiteView } from './FormatStatementsViews';
 import { YearSelectorControl } from './YearSelectorControl';
 
 interface StatementsViewerProps {
   companyProfile: CompanyProfile;
+  yearsData?: YearDataInput[];
   incomeData: IncomeStatementYear[];
   balanceData: BalanceSheetYear[];
   cashFlowData: CashFlowStatementYear[];
@@ -170,6 +175,7 @@ interface StatementsViewerProps {
 
 export const StatementsViewer: React.FC<StatementsViewerProps> = ({
   companyProfile,
+  yearsData = [],
   incomeData,
   balanceData,
   cashFlowData,
@@ -1555,6 +1561,7 @@ export const StatementsViewer: React.FC<StatementsViewerProps> = ({
           {activeStatement === 'balanceSheet' && (
             <BalanceSheetTable
               balanceData={filteredBalance}
+              yearsData={yearsData}
               currency={companyProfile.reportingCurrency}
               companyProfile={companyProfile}
               isEditMode={isEditMode}
@@ -1573,6 +1580,7 @@ export const StatementsViewer: React.FC<StatementsViewerProps> = ({
           {activeStatement === 'equity' && (
             <EquityStatementTable
               equityData={filteredEquity}
+              yearsData={yearsData}
               currency={companyProfile.reportingCurrency}
               companyProfile={companyProfile}
               isEditMode={isEditMode}
@@ -1937,8 +1945,8 @@ function StatementOfCashFlowsTable({
   return (
     <div className="bg-white/92 backdrop-blur-md border border-slate-200/90 rounded-2xl overflow-hidden shadow-sm">
       <StatementMasthead
-        title="Statement of Cash Flows (Indirect Method)"
-        subtitle="Comprehensive cash flow movements from Operating, Investing, and Financing activities"
+        title={getStatementTitlesForEntity(companyProfile?.entityType ?? 'manufacturing').cashFlow.title}
+        subtitle={getStatementTitlesForEntity(companyProfile?.entityType ?? 'manufacturing').cashFlow.subtitle}
         standard="Section 76.3 & IAS 7"
         companyProfile={companyProfile}
       />
@@ -2350,8 +2358,8 @@ function IncomeStatementTable({
   return (
     <div className="bg-white/92 backdrop-blur-md border border-slate-200/90 rounded-2xl overflow-hidden shadow-sm">
       <StatementMasthead
-        title="Statement of Comprehensive Income (Profit & Loss)"
-        subtitle="Operating revenues, cost of sales, operating margins, finance costs, and net earnings"
+        title={getStatementTitlesForEntity(companyProfile?.entityType ?? 'manufacturing').income.title}
+        subtitle={getStatementTitlesForEntity(companyProfile?.entityType ?? 'manufacturing').income.subtitle}
         standard="IAS 1 & Section 76.1"
         companyProfile={companyProfile}
       />
@@ -2512,6 +2520,7 @@ function IncomeStatementTable({
 // ----------------- BALANCE SHEET TABLE ----------------- //
 function BalanceSheetTable({
   balanceData,
+  yearsData = [],
   currency,
   companyProfile,
   isEditMode,
@@ -2526,6 +2535,7 @@ function BalanceSheetTable({
   onUpdateLabel,
 }: {
   balanceData: BalanceSheetYear[];
+  yearsData?: YearDataInput[];
   currency: string;
   companyProfile?: CompanyProfile;
   isEditMode: boolean;
@@ -2539,6 +2549,9 @@ function BalanceSheetTable({
   onUpdateValue: (stmt: string, field: string, year: number, val: number) => void;
   onUpdateLabel: (stmt: string, field: string, newLabel: string) => void;
 }) {
+  const ownType = normalizeOwnershipType(companyProfile?.ownershipType);
+  const ownBp = getOwnershipTypeBlueprint(ownType);
+  const yearMap = new Map(yearsData.map(y => [y.year, y]));
   const renderToggle = (configId: string) =>
     isCustomizeMode ? (
       <input
@@ -2633,8 +2646,8 @@ function BalanceSheetTable({
   return (
     <div className="bg-white/92 backdrop-blur-md border border-slate-200/90 rounded-2xl overflow-hidden shadow-sm">
       <StatementMasthead
-        title="Statement of Financial Position (Balance Sheet)"
-        subtitle="Assets, liabilities, and shareholders equity solvency schedule"
+        title={getStatementTitlesForEntity(companyProfile?.entityType ?? 'manufacturing').balanceSheet.title}
+        subtitle={getStatementTitlesForEntity(companyProfile?.entityType ?? 'manufacturing').balanceSheet.subtitle}
         standard="IAS 1 & Section 76.2"
         companyProfile={companyProfile}
       />
@@ -2815,8 +2828,31 @@ function BalanceSheetTable({
 
             {/* Equity */}
             <tr className="bg-teal-50/75 font-sans font-bold text-teal-800">
-              <td colSpan={balanceData.length + 1} className="py-2 px-4 uppercase text-[11px]">Shareholders Equity</td>
+              <td colSpan={balanceData.length + 1} className="py-2 px-4 uppercase text-[11px]">
+                {ownBp.balanceSheetEquitySectionTitle}
+              </td>
             </tr>
+
+            {ownType === 'public_limited_company' && (
+              <>
+                <tr className="bg-sky-50/40 text-slate-600 italic text-[11px]">
+                  <td className="py-1.5 px-4 pl-6 font-sans">Authorized Share Capital (Memo)</td>
+                  {balanceData.map(d => (
+                    <td key={`bs-auth-${d.year}`} className="py-1.5 px-3 text-right font-mono">
+                      {(yearMap.get(d.year)?.authorizedCapital ?? 0).toLocaleString()}
+                    </td>
+                  ))}
+                </tr>
+                <tr className="bg-sky-50/40 text-slate-600 italic text-[11px]">
+                  <td className="py-1.5 px-4 pl-6 font-sans">Issued Share Capital (Memo)</td>
+                  {balanceData.map(d => (
+                    <td key={`bs-iss-${d.year}`} className="py-1.5 px-3 text-right font-mono">
+                      {(yearMap.get(d.year)?.issuedCapital ?? 0).toLocaleString()}
+                    </td>
+                  ))}
+                </tr>
+              </>
+            )}
 
             {renderBSRow('bs_shareCapital', 'shareCapital', 'Share Capital', d => d.shareCapital)}
             {renderBSRow('bs_retainedEarnings', 'retainedEarnings', 'Retained Earnings', d => d.retainedEarnings)}
@@ -2870,6 +2906,7 @@ function BalanceSheetTable({
 // ----------------- CHANGES IN EQUITY TABLE ----------------- //
 function EquityStatementTable({
   equityData,
+  yearsData = [],
   currency,
   companyProfile,
   isEditMode,
@@ -2883,6 +2920,7 @@ function EquityStatementTable({
   onUpdateLabel,
 }: {
   equityData: EquityStatementYear[];
+  yearsData?: YearDataInput[];
   currency: string;
   companyProfile?: CompanyProfile;
   isEditMode: boolean;
@@ -2895,6 +2933,10 @@ function EquityStatementTable({
   onUpdateValue: (stmt: string, field: string, year: number, val: number) => void;
   onUpdateLabel: (stmt: string, field: string, newLabel: string) => void;
 }) {
+  const ownType = normalizeOwnershipType(companyProfile?.ownershipType);
+  const ownBp = getOwnershipTypeBlueprint(ownType);
+  const activePartners = getActivePartners(companyProfile?.partners);
+  const yearMap = new Map(yearsData.map(y => [y.year, y]));
   const renderToggle = (configId: string) =>
     isCustomizeMode ? (
       <input
@@ -2944,8 +2986,16 @@ function EquityStatementTable({
   return (
     <div className="bg-white/92 backdrop-blur-md border border-slate-200/90 rounded-2xl overflow-hidden shadow-sm">
       <StatementMasthead
-        title="Statement of Changes in Equity"
-        subtitle="Share capital movements, retained earnings rollforward, and closing shareholders equity"
+        title={
+          ownType === 'limited_company'
+            ? getStatementTitlesForEntity(companyProfile?.entityType ?? 'manufacturing').equity.title
+            : ownBp.equityStatementTitle
+        }
+        subtitle={
+          ownType === 'limited_company'
+            ? getStatementTitlesForEntity(companyProfile?.entityType ?? 'manufacturing').equity.subtitle
+            : ownBp.equityStatementSubtitle
+        }
         standard="IAS 1 & Section 76.5"
         companyProfile={companyProfile}
       />
@@ -3115,6 +3165,130 @@ function EquityStatementTable({
           </tbody>
         </table>
       </div>
+
+      {ownType === 'public_limited_company' && (
+        <div className="border-t border-slate-200 p-4 bg-sky-50/40">
+          <h4 className="text-xs font-bold text-slate-900 mb-2">
+            Share Capital Structure Disclosure (Companies Act 1994 · PLC)
+          </h4>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs font-mono">
+              <thead className="bg-white text-slate-700 border-b border-slate-200 text-[11px]">
+                <tr>
+                  <th className="py-2 px-3 font-sans font-semibold">Capital Component</th>
+                  {equityData.map(d => (
+                    <th key={`plc-eq-h-${d.year}`} className="py-2 px-3 text-right">{d.year}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200/70 tabular-nums">
+                <tr>
+                  <td className="py-1.5 px-3 font-sans text-slate-700">Authorized Capital (Memo)</td>
+                  {equityData.map(d => (
+                    <td key={`plc-eq-a-${d.year}`} className="py-1.5 px-3 text-right text-slate-700">
+                      {(yearMap.get(d.year)?.authorizedCapital ?? 0).toLocaleString()}
+                    </td>
+                  ))}
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 font-sans text-slate-700">Issued Capital (Memo)</td>
+                  {equityData.map(d => (
+                    <td key={`plc-eq-i-${d.year}`} className="py-1.5 px-3 text-right text-slate-700">
+                      {(yearMap.get(d.year)?.issuedCapital ?? 0).toLocaleString()}
+                    </td>
+                  ))}
+                </tr>
+                <tr className="font-semibold">
+                  <td className="py-1.5 px-3 font-sans text-slate-900">Paid-up Capital</td>
+                  {equityData.map(d => (
+                    <td key={`plc-eq-p-${d.year}`} className="py-1.5 px-3 text-right text-emerald-800">
+                      {(yearMap.get(d.year)?.paidUpCapital ?? d.closingShareCapital).toLocaleString()}
+                    </td>
+                  ))}
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 font-sans text-indigo-800">Share Premium</td>
+                  {equityData.map(d => (
+                    <td key={`plc-eq-sp-${d.year}`} className="py-1.5 px-3 text-right text-indigo-800">
+                      {(yearMap.get(d.year)?.sharePremium ?? 0).toLocaleString()}
+                    </td>
+                  ))}
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {ownType === 'partnership' && (
+        <div className="border-t border-slate-200 p-4 bg-indigo-50/35">
+          <h4 className="text-xs font-bold text-slate-900 mb-2">
+            Partners&apos; Capital Accounts &amp; Profit / Loss Distribution Schedule (Partnership Act 1932)
+          </h4>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs font-mono">
+              <thead className="bg-white text-slate-700 border-b border-slate-200 text-[11px]">
+                <tr>
+                  <th className="py-2 px-3 font-sans font-semibold">Partner / Movement</th>
+                  {equityData.map(d => (
+                    <th key={`ptn-h-${d.year}`} className="py-2 px-3 text-right">{d.year}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200/70 tabular-nums">
+                {activePartners.map(partner => (
+                  <React.Fragment key={partner.id}>
+                    <tr className="bg-indigo-50/60 font-sans font-bold text-indigo-900 text-[11px]">
+                      <td colSpan={equityData.length + 1} className="py-1.5 px-3">
+                        {partner.name} ({partner.profitSharePct}% Profit/Loss Share)
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-1.5 px-3 pl-6 font-sans text-emerald-800">Capital Contribution</td>
+                      {equityData.map(d => {
+                        const val = yearMap.get(d.year)?.partnerCapitalContributions?.[partner.id] ?? 0;
+                        return <td key={`ptn-c-${partner.id}-${d.year}`} className="py-1.5 px-3 text-right text-emerald-800">{val.toLocaleString()}</td>;
+                      })}
+                    </tr>
+                    <tr>
+                      <td className="py-1.5 px-3 pl-6 font-sans text-slate-700">Share of Net Profit / (Loss)</td>
+                      {equityData.map(d => {
+                        const share = Math.round(d.netProfitForYear * ((partner.profitSharePct || 0) / 100) * 100) / 100;
+                        return (
+                          <td key={`ptn-p-${partner.id}-${d.year}`} className={`py-1.5 px-3 text-right ${share >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                            {share.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                    <tr>
+                      <td className="py-1.5 px-3 pl-6 font-sans text-rose-800">Drawings by Partner</td>
+                      {equityData.map(d => {
+                        const val = yearMap.get(d.year)?.partnerDrawings?.[partner.id] ?? 0;
+                        return <td key={`ptn-d-${partner.id}-${d.year}`} className="py-1.5 px-3 text-right text-rose-700">{val > 0 ? `(${val.toLocaleString()})` : '0'}</td>;
+                      })}
+                    </tr>
+                    <tr className="bg-white font-semibold">
+                      <td className="py-1.5 px-3 pl-6 font-sans text-slate-900">Net Capital Movement</td>
+                      {equityData.map(d => {
+                        const contrib = yearMap.get(d.year)?.partnerCapitalContributions?.[partner.id] ?? 0;
+                        const draw = yearMap.get(d.year)?.partnerDrawings?.[partner.id] ?? 0;
+                        const share = Math.round(d.netProfitForYear * ((partner.profitSharePct || 0) / 100) * 100) / 100;
+                        const net = Math.round((contrib + share - draw) * 100) / 100;
+                        return (
+                          <td key={`ptn-n-${partner.id}-${d.year}`} className="py-1.5 px-3 text-right text-slate-900">
+                            {net.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  </React.Fragment>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -3154,8 +3328,8 @@ function FixedAssetsScheduleTable({
   return (
     <div className="bg-white/92 backdrop-blur-md border border-slate-200/90 rounded-2xl overflow-hidden shadow-sm">
       <StatementMasthead
-        title={`Schedule of Fixed Assets (Property, Plant & Equipment) — FY ${latest.year}`}
-        subtitle={`Asset classes, capital additions, disposals, depreciation, and carrying net book values (${latest.isProjected ? 'Projected Period' : 'Historical Period'})`}
+        title={`${getStatementTitlesForEntity(companyProfile?.entityType ?? 'manufacturing').fixedAssets.title} — FY ${latest.year}`}
+        subtitle={`${getStatementTitlesForEntity(companyProfile?.entityType ?? 'manufacturing').fixedAssets.subtitle} (${latest.isProjected ? 'Projected Period' : 'Historical Period'})`}
         standard="IAS 16 & Section 76.6"
         companyProfile={companyProfile}
       />

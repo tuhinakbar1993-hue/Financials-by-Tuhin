@@ -15,6 +15,18 @@ export type EntityType =
   | 'education'
   | 'ngo';
 
+export type OwnershipType =
+  | 'proprietorship'
+  | 'partnership'
+  | 'limited_company'
+  | 'public_limited_company';
+
+export interface PartnerAccountConfig {
+  id: string;
+  name: string;
+  profitSharePct: number;
+}
+
 export type AccountingFramework = 'IFRS' | 'US_GAAP' | 'LOCAL_GAAP';
 
 export type CurrencySymbol = '$' | '€' | '£' | '৳' | 'AED' | '₹' | '¥';
@@ -34,6 +46,8 @@ export interface CompanyProfile {
   reportingCurrency: CurrencySymbol;
   reportingUnit: MultiplierUnit;
   entityType: EntityType;
+  ownershipType?: OwnershipType;
+  partners?: PartnerAccountConfig[];
   accountingFramework: AccountingFramework;
   financialYearEnd: string; // "June 30" or "December 31"
   auditorName: string;
@@ -105,6 +119,14 @@ export interface YearDataInput {
   bankingLoansAndAdvances?: number;
   islamicFinancingAssets?: number;
   mudarabaDeposits?: number;
+
+  // Ownership-specific capital & equity inputs (backward compatible optional fields)
+  partnerCapitalContributions?: Record<string, number>;
+  partnerDrawings?: Record<string, number>;
+  authorizedCapital?: number;
+  issuedCapital?: number;
+  paidUpCapital?: number;
+  sharePremium?: number;
 
   // Optional Financing detailed breakdown (if user enters them)
   financingProceedsShares?: number;

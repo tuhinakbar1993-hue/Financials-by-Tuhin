@@ -55,6 +55,9 @@ import {
   computeGradualProjectedLoanRepaymentPlan,
   applyProjectedLoanAmortizationToYears,
   recommendProjectedLoanRepaymentViaAI,
+  buildStatementConfigForEntityType,
+  applyEntityTypeLabelOverrides,
+  normalizeOwnershipType,
 } from './services/financialEngine';
 import {
   runComprehensiveCharteredAudit,
@@ -903,13 +906,48 @@ export default function App() {
     (updatedProfile: CompanyProfile) => {
       const normalizedFy = normalizeFinancialYearEnd(updatedProfile.financialYearEnd);
       const fyChanged = normalizeFinancialYearEnd(companyProfile.financialYearEnd) !== normalizedFy;
+      const prevOwnership = normalizeOwnershipType(companyProfile.ownershipType);
+      const nextOwnership = normalizeOwnershipType(updatedProfile.ownershipType);
+      const entityTypeChanged = updatedProfile.entityType !== companyProfile.entityType;
+      const ownershipTypeChanged = nextOwnership !== prevOwnership;
       activeFyEndRef.current = normalizedFy;
-      setCompanyProfile({ ...updatedProfile, financialYearEnd: normalizedFy });
+      setCompanyProfile({
+        ...updatedProfile,
+        ownershipType: nextOwnership,
+        financialYearEnd: normalizedFy,
+      });
+      if (entityTypeChanged || ownershipTypeChanged) {
+        const activeYears = allYearsInputs.map(y => y.year);
+        const nextConfig = buildStatementConfigForEntityType(
+          updatedProfile.entityType,
+          statementConfig,
+          activeYears,
+          nextOwnership
+        );
+        setStatementConfig(nextConfig);
+        setLabelOverrides(prev =>
+          applyEntityTypeLabelOverrides(
+            updatedProfile.entityType,
+            companyProfile.entityType,
+            nextConfig,
+            prev,
+            nextOwnership,
+            prevOwnership
+          )
+        );
+      }
       if (fyChanged) {
         syncRepaymentScheduleForFyEnd(normalizedFy);
       }
     },
-    [companyProfile.financialYearEnd, syncRepaymentScheduleForFyEnd]
+    [
+      companyProfile.financialYearEnd,
+      companyProfile.entityType,
+      companyProfile.ownershipType,
+      syncRepaymentScheduleForFyEnd,
+      statementConfig,
+      allYearsInputs,
+    ]
   );
 
   // Unified Assumptions Updater (keeps Horizon slider, selectedProjectedYears & uploaded Repayment Schedule dynamically synchronized)
@@ -3403,10 +3441,26 @@ export default function App() {
 
   const handleResetFactoryStatementConfig = () => {
     const factory = clearSavedDefaultStatementConfig();
-    setStatementConfig(factory);
+    const activeOwnership = normalizeOwnershipType(companyProfile.ownershipType);
+    const entityFactory = buildStatementConfigForEntityType(
+      companyProfile.entityType,
+      factory,
+      allYearsInputs.map(y => y.year),
+      activeOwnership
+    );
+    setStatementConfig(entityFactory);
     setHasSavedDefaultConfig(false);
     setSavedDefaultAt(null);
-    setLabelOverrides(prev => applyConfigLabelOverrides(factory, prev));
+    setLabelOverrides(prev =>
+      applyEntityTypeLabelOverrides(
+        companyProfile.entityType,
+        companyProfile.entityType,
+        entityFactory,
+        applyConfigLabelOverrides(factory, prev),
+        activeOwnership,
+        activeOwnership
+      )
+    );
   };
 
   // Handler: Update Note title/text edits while keeping live numeric tables & Note 12 calculations dynamic
@@ -3443,12 +3497,31 @@ export default function App() {
       }
       return next;
     });
-    const defaultLabelMap = new Map(DEFAULT_STATEMENT_CONFIG_ITEMS.map(d => [d.id, d.label]));
+    const activeOwnership = normalizeOwnershipType(companyProfile.ownershipType);
+    const defaultConfigForEntity = buildStatementConfigForEntityType(
+      companyProfile.entityType,
+      statementConfig,
+      allYearsInputs.map(y => y.year),
+      activeOwnership
+    );
+    const defaultLabelMap = new Map(
+      defaultConfigForEntity.filter(d => !d.isCustom).map(d => [d.id, d.label])
+    );
     setStatementConfig(prev =>
       prev.map(item =>
         !item.isCustom && defaultLabelMap.has(item.id)
           ? { ...item, label: defaultLabelMap.get(item.id)! }
           : item
+      )
+    );
+    setLabelOverrides(
+      applyEntityTypeLabelOverrides(
+        companyProfile.entityType,
+        companyProfile.entityType,
+        defaultConfigForEntity,
+        {},
+        activeOwnership,
+        activeOwnership
       )
     );
   };
@@ -3711,6 +3784,7 @@ export default function App() {
           {activeTab === 'statements' && (
             <StatementsViewer
               companyProfile={companyProfile}
+              yearsData={allYearsInputs}
               incomeData={incomeStatements}
               balanceData={balanceSheets}
               cashFlowData={cashFlowStatements}
@@ -3898,6 +3972,8 @@ export default function App() {
               hasSavedDefault={hasSavedDefaultConfig}
               savedDefaultAt={savedDefaultAt}
               years={allYearsInputs.map(y => y.year)}
+              entityType={companyProfile.entityType}
+              ownershipType={companyProfile.ownershipType}
             />
           )}
 
