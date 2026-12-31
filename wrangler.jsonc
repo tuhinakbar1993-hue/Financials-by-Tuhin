@@ -1,3 +1,4 @@
+
 {
   "name": "financials-by-tuhin",
   "main": "./worker.ts",
@@ -10,5 +11,6 @@
   },
   "observability": {
     "enabled": true
-  }
+  },
+  "previews": {}
 }
