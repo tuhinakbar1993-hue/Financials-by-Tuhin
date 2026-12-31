@@ -4,12 +4,13 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "tsx server.ts",
-    "start": "node server.ts",
+    "dev": "npm run build && npx wrangler@4 dev",
+    "start": "npx wrangler@4 dev",
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "deploy": "npm run build && npx wrangler@4 deploy"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

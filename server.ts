@@ -1,10 +1,5 @@
-import 'dotenv/config';
 import express from 'express';
 import { createHash } from 'node:crypto';
-import { createServer as createHttpServer } from 'node:http';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
   computeDeterministicLoanAdjustmentYears,
@@ -16,9 +11,6 @@ import {
   normalizePeriodFyEnd,
   reconcileAndValidatePeriodWiseAIPlan,
 } from './src/services/aiSchedulePeriodAnalyzer';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
 
 const PRIMARY_GEMINI_MODEL = 'gemini-4-hydrogen';
 const BACKUP_GEMINI_MODEL = 'gemini-3.1-flash-lite';
@@ -453,10 +445,8 @@ interface InFlightTask<T> {
   listeners: Set<(evt: { phase: string; message: string; model?: string; attempt?: number }) => void>;
 }
 
-async function startServer() {
+export function createApp(env: { GEMINI_API_KEY?: string }) {
   const app = express();
-  const httpServer = createHttpServer(app);
-  const port = Number(process.env.PORT || 3000);
   const ocrParseCache = new Map<string, CacheEntry<Record<string, unknown>>>();
   const loanAdjustmentCache = new Map<string, CacheEntry<Record<string, unknown>>>();
   const periodAnalysisCache = new Map<string, CacheEntry<Record<string, unknown>>>();
@@ -482,7 +472,7 @@ async function startServer() {
   // Server-side Multimodal Scanned PDF / Image Repayment Schedule Extraction Fallback
   app.post('/api/repayment-schedule/parse', async (req, res) => {
     try {
-      const apiKey = process.env.GEMINI_API_KEY;
+      const apiKey = env.GEMINI_API_KEY;
       if (!apiKey) {
         return res.status(503).json({
           error: 'GEMINI_API_KEY is not configured for OCR fallback on scanned PDFs/images. Use text-based PDF, Excel (.xlsx/.xls), CSV, or Paste Table fallback.',
@@ -640,7 +630,7 @@ async function startServer() {
   // Server-side AI Period-Wise Repayment Schedule Analysis (Payment-Date Bucketing: Inst. Profit -> Financial Expenses, Inst. Principal -> Repayment of Borrowings)
   app.post('/api/repayment-schedule/analyze-period-wise', async (req, res) => {
     try {
-      const apiKey = process.env.GEMINI_API_KEY;
+      const apiKey = env.GEMINI_API_KEY;
       if (!apiKey) {
         return res.status(503).json({
           error:
@@ -879,7 +869,7 @@ async function startServer() {
     };
 
     try {
-      const apiKey = process.env.GEMINI_API_KEY;
+      const apiKey = env.GEMINI_API_KEY;
       if (!apiKey) {
         return sendJsonOrStreamError(503, {
           error:
@@ -1276,7 +1266,7 @@ async function startServer() {
   // Server-side AI Excel Financial Statements Workbook Parser
   app.post('/api/financial-statements/parse-excel', async (req, res) => {
     try {
-      const apiKey = process.env.GEMINI_API_KEY;
+      const apiKey = env.GEMINI_API_KEY;
       if (!apiKey) {
         return res.status(503).json({
           error:
@@ -1702,7 +1692,7 @@ async function startServer() {
   // Server-side AI Financial Statement Report Verification & Statutory Note Generation from Uploaded Excel
   app.post('/api/financial-statements/generate-reports', async (req, res) => {
     try {
-      const apiKey = process.env.GEMINI_API_KEY;
+      const apiKey = env.GEMINI_API_KEY;
       if (!apiKey) {
         return res.status(503).json({
           error:
@@ -1937,7 +1927,7 @@ async function startServer() {
   // Server-side AI Automatic Financial Statement Reconciliation & Realistic Adjustment Analysis
   app.post('/api/reconciliation/analyze', async (req, res) => {
     try {
-      const apiKey = process.env.GEMINI_API_KEY;
+      const apiKey = env.GEMINI_API_KEY;
       if (!apiKey) {
         return res.status(503).json({
           error:
@@ -2282,7 +2272,7 @@ async function startServer() {
   // Server-side AI Gradual Projected Long-Term Loan Repayment Schedule Recommendation
   app.post('/api/projected-loan-repayment/recommend', async (req, res) => {
     try {
-      const apiKey = process.env.GEMINI_API_KEY;
+      const apiKey = env.GEMINI_API_KEY;
       if (!apiKey) {
         return res.status(503).json({
           error:
@@ -2528,31 +2518,7 @@ async function startServer() {
     }
   });
 
-  const isProd = process.env.NODE_ENV === 'production';
-  if (!isProd) {
-    const vite = await createViteServer({
-      server: {
-        middlewareMode: true,
-        hmr: false,
-        ws: { server: httpServer },
-      },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
-    });
-  }
-
-  httpServer.listen(port, '0.0.0.0', () => {
-    console.log(`Financials with Tuhin server listening on http://0.0.0.0:${port}`);
-  });
+  // Static website files are served by Cloudflare Workers Static Assets.
+  // This Express application handles the existing /api/* backend routes only.
+  return app;
 }
-
-startServer().catch(err => {
-  console.error('Server startup failed:', err);
-  process.exit(1);
-});
